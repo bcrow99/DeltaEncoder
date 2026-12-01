@@ -563,12 +563,27 @@ public class ContextTables
 		private final boolean merged;
 		/** The delta value of each rank. */
 		private final int[] value;
-		/** Each context's frequencies and cumulative frequencies (null for one not used). */
+		/** Each context's frequencies and cumulative frequencies (null for one not used, or with the own tables). */
 		private final int[][] freq, cum;
-		/** Each context's lookup: the symbol at each of the 2^precision counts (null for one not used). */
+		/** Each context's lookup: the symbol at each of the 2^precision counts (null for one not used, or with the own tables). */
 		private final char[][] lookup;
-		/** The coded bytes. */
+		// Version 2's tables, when its precision is 13 at most (as the C's), in
+		// one array each and fewer bytes, so that fewer reads miss the caches;
+		// in place of lookup, freq and cum (all null if not).
+		/** Own tables: by context and count, the symbol, if there are 256 symbols at most (else null). */
+		private final byte[] ownSymbol;
+		/** Own tables: by context and count, the symbol, if there are more than 256 symbols (else null). */
+		private final char[] ownSymbol16;
+		/** Own tables: by context and symbol, the frequencies, in rows of the number of symbols. */
+		private final int[] ownFreq;
+		/** Own tables: by context and symbol, the sums of the frequencies before, in rows of the number of symbols. */
+		private final int[] ownCum;
+		/** Own tables: whether each context has none. */
+		private final boolean[] ownBad;
+		/** The coded bytes, and (code.length + 1) a 0 after them, so that the renormalizing can read a byte without a branch. */
 		private final byte[] code;
+		/** The number of coded bytes. */
+		private final int length;
 		/** The next coded byte. */
 		private int at;
 		/** rANS's state. */
@@ -605,19 +620,50 @@ public class ContextTables
 			start[used] = total;
 			int[] all = unchain(LengthCoding.readLengthSymbols(bits, total, 2 * top), start, top);
 			if(bits.overrun()) throw new IOException("bad Context tables coding: the tables end too soon");
-			freq = new int[contexts][];
-			lookup = new char[contexts][];
+			int[][] f = new int[contexts][];
 			for(int c = 0, a = 0; c < contexts; a += length[c], c++)
 			{
 				if(length[c] == 0) continue;
 				int[] level = Arrays.copyOfRange(all, a, a + length[c]);
 				if(level[level.length - 1] == 0) throw new IOException("bad Context tables coding: a table ends with a symbol that isn't there");
-				freq[c] = normalize(level, h.steps, precision);
-				lookup[c] = new char[1 << precision];
-				for(int s = 0, t = 0; s < freq[c].length; t += freq[c][s], s++) Arrays.fill(lookup[c], t, t + freq[c][s], (char) s);
+				f[c] = normalize(level, h.steps, precision);
 			}
-			cum = cumulative(freq);
-			code = h.code;
+			int[][] cu = cumulative(f);
+			if(mm == null && precision <= 13)
+			{
+				boolean wide = symbols > 256;
+				ownSymbol   = wide ? null : new byte[contexts << precision];
+				ownSymbol16 = wide ? new char[contexts << precision] : null;
+				ownFreq     = new int[contexts * symbols];
+				ownCum      = new int[contexts * symbols];
+				ownBad      = new boolean[contexts];
+				for(int c = 0; c < contexts; c++)
+				{
+					if(f[c] == null) { ownBad[c] = true; continue; }
+					for(int s = 0, t = c << precision; s < f[c].length; t += f[c][s], s++)
+						if(wide) Arrays.fill(ownSymbol16, t, t + f[c][s], (char) s);
+						else     Arrays.fill(ownSymbol, t, t + f[c][s], (byte) s);
+					System.arraycopy(f[c], 0, ownFreq, c * symbols, f[c].length);
+					System.arraycopy(cu[c], 0, ownCum, c * symbols, cu[c].length);
+				}
+				freq = cum = null;
+				lookup = null;
+			}
+			else
+			{
+				freq = f;
+				cum  = cu;
+				lookup = new char[contexts][];
+				for(int c = 0; c < contexts; c++)
+				{
+					if(f[c] == null) continue;
+					lookup[c] = new char[1 << precision];
+					for(int s = 0, t = 0; s < f[c].length; t += f[c][s], s++) Arrays.fill(lookup[c], t, t + f[c][s], (char) s);
+				}
+				ownSymbol = null; ownSymbol16 = null; ownFreq = ownCum = null; ownBad = null;
+			}
+			this.length = h.code.length;
+			code = Arrays.copyOf(h.code, this.length + 1);
 			x = (code[0] & 0xffL) | ((code[1] & 0xffL) << 8) | ((code[2] & 0xffL) << 16) | ((code[3] & 0xffL) << 24);
 			at = 4;
 		}
@@ -652,25 +698,40 @@ public class ContextTables
 				c = mm.context(k, d, v, model);
 				if(merged) c = merged(c);
 			}
-			char[] look = lookup[c];
-			if(look == null) throw new UncheckedIOException(new IOException("bad Context tables coding: a context with no table"));
-			int low = (int) (x & ((1 << precision) - 1));
-			int s = look[low];
-			x = freq[c][s] * (x >>> precision) + low - cum[c][s];
-			while(x < RANS_LOW) x = (x << 8) | ((at < code.length) ? code[at++] & 0xff : 0);
+			int low = (int) (x & ((1 << precision) - 1)), s;
+			if(ownBad != null)
+			{
+				if(ownBad[c]) throw new UncheckedIOException(new IOException("bad Context tables coding: a context with no table"));
+				int i = (c << precision) + low;
+				s = (ownSymbol != null) ? ownSymbol[i] & 0xff : ownSymbol16[i];
+				int a = c * value.length + s;
+				x = ownFreq[a] * (x >>> precision) + low - ownCum[a];
+			}
+			else
+			{
+				char[] look = lookup[c];
+				if(look == null) throw new UncheckedIOException(new IOException("bad Context tables coding: a context with no table"));
+				s = look[low];
+				x = freq[c][s] * (x >>> precision) + low - cum[c][s];
+			}
+			while(x < RANS_LOW) x = (x << 8) | ((at < length) ? code[at++] & 0xff : 0);
 			d[k] = value[s];
 		}
 
 		@Override public void finish() throws IOException
 		{
-			if(at != code.length || x != RANS_LOW) throw new IOException("bad Context tables coding: it doesn't end where it should");
+			if(at != length || x != RANS_LOW) throw new IOException("bad Context tables coding: it doesn't end where it should");
 		}
 
 		/**
 		 * The channel (version 2) decoded and rebuilt from its average
 		 * deltas (ContextTables.average), as next would, a pixel at a time,
 		 * but with rANS's state in locals and the interior's contexts from
-		 * the left value and delta carried along.
+		 * the left value and delta carried along; with the own tables, the
+		 * renormalizing without a branch (a byte read, or not, twice: enough
+		 * for precision 13, a state of at least 2^10 after the step; at stays
+		 * at the 0 after the coded bytes once it's reached it, as if the
+		 * bytes after the last were 0s).
 		 *
 		 * @param ydim the band's height
 		 * @param init the first value
@@ -679,6 +740,74 @@ public class ContextTables
 		 * @throws IOException if the coding isn't what code writes
 		 */
 		void average(int ydim, int init, int[] d, int[] v) throws IOException
+		{
+			if(ownBad == null) { averageByContext(ydim, init, d, v); return; }
+			try
+			{
+				// Row 0 and each row's first and last columns as next does them.
+				next(0, d, v, init);
+				v[0] = init;
+				for(int c = 1; c < xdim; c++) { next(c, d, v, v[c - 1]); v[c] = v[c - 1] + d[c]; }
+				byte[] symbol8 = ownSymbol;
+				char[] symbol16 = ownSymbol16;
+				int[] f = ownFreq, cu = ownCum, value = this.value;
+				boolean[] bad = ownBad;
+				byte[] code = this.code;
+				int symbols = value.length, length = this.length, precision = this.precision;
+				for(int y = 1, k = xdim; y < ydim; y++)
+				{
+					next(k, d, v, v[k - xdim]);
+					v[k] = v[k - xdim] + d[k];
+					k++;
+					long x = this.x;
+					int at = this.at, mask = (1 << precision) - 1, end = k + xdim - 2;
+					int w = v[k - 1], dw = d[k - 1];
+					for(; k < end; k++)
+					{
+						int n = v[k - xdim], p = (w + n) / 2;
+						int c = interiorContext(Math.abs(dw) + Math.abs(d[k - xdim]) + Math.abs(d[k - xdim - 1]) + Math.abs(d[k - xdim + 1]),
+						                        w, n, v[k - xdim - 1], p);
+						if(bad[c]) throw new IOException("bad Context tables coding: a context with no table");
+						int low = (int) (x & mask), i = (c << precision) + low;
+						int s = (symbol8 != null) ? symbol8[i] & 0xff : symbol16[i], a = c * symbols + s;
+						x = f[a] * (x >>> precision) + low - cu[a];
+						int in = (int) ((x - RANS_LOW) >>> 63);   // 1 if under RANS_LOW
+						x = (x << (8 * in)) | (code[at] & 0xff & -in);
+						at += in & ((at - length) >>> 31);
+						in = (int) ((x - RANS_LOW) >>> 63);
+						x = (x << (8 * in)) | (code[at] & 0xff & -in);
+						at += in & ((at - length) >>> 31);
+						d[k] = dw = value[s];
+						v[k] = w = p + dw;
+					}
+					this.x = x;
+					this.at = at;
+					if(xdim > 1)
+					{
+						column = xdim - 1;   // (where next's own count would be)
+						row    = y;
+						int p = (v[k - 1] + v[k - xdim]) / 2;
+						next(k, d, v, p);
+						v[k] = p + d[k];
+						k++;
+					}
+				}
+			}
+			catch(UncheckedIOException e) { throw e.getCause(); }
+			finish();
+		}
+
+		/**
+		 * average with each context's own lookup and frequencies (precision
+		 * over 13).
+		 *
+		 * @param ydim the band's height
+		 * @param init the first value
+		 * @param d    gets the deltas (xdim * ydim)
+		 * @param v    gets the values (xdim * ydim)
+		 * @throws IOException if the coding isn't what code writes
+		 */
+		private void averageByContext(int ydim, int init, int[] d, int[] v) throws IOException
 		{
 			try
 			{
@@ -703,7 +832,7 @@ public class ContextTables
 						if(look == null) throw new IOException("bad Context tables coding: a context with no table");
 						int low = (int) (x & mask), s = look[low];
 						x = freq[c][s] * (x >>> precision) + low - cum[c][s];
-						while(x < RANS_LOW) x = (x << 8) | ((at < code.length) ? code[at++] & 0xff : 0);
+						while(x < RANS_LOW) x = (x << 8) | ((at < length) ? code[at++] & 0xff : 0);
 						d[k] = dw = value[s];
 						v[k] = w = p + dw;
 					}
