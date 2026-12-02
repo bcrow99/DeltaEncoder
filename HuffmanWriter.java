@@ -13,10 +13,11 @@ import javax.swing.*;
 // same least-squares fit from the rows above (DeltaMapper.RowFit: the window
 // is the RADIUS rows above, solved at every EVERY-th pixel along a row), the
 // same bands, Apply and Save. Then, in place of the context aware coding,
-// each band's channel's deltas are coded as DeltaWriter2 codes them: unary
-// strings by frequency rank (StringMapper.getStringList), with StringMapper's
-// bit-pair transform kept only if it saves enough (its rule), then a
-// canonical Huffman code over the string's bytes, one per channel and band
+// each band's channel's deltas are coded much as DeltaWriter2 codes them:
+// unary strings by frequency rank (StringMapper.getStringList), with
+// StringMapper's bit-pair transform kept for as many passes as make the
+// Huffman code smallest (compressStringsForHuffman), then a canonical Huffman
+// code over the string's bytes, one per channel and band
 // (CodeMapper's regular Huffman code, DeltaWriter's entropy type 1). No
 // contexts, so a channel's coding uses no other channel. Less compression
 // than Simple 2 (on the test photos the files are 9-29% bigger), faster to
@@ -549,9 +550,10 @@ public class HuffmanWriter
 	}
 
 	/**
-	 * A channel's deltas Huffman coded, as DeltaWriter2 codes them: unary
-	 * strings by frequency rank (StringMapper.getStringList, the bit-pair
-	 * transform kept only if it saves enough), then a canonical Huffman code
+	 * A channel's deltas Huffman coded, much as DeltaWriter2 codes them:
+	 * unary strings by frequency rank (StringMapper.getStringList), the
+	 * bit-pair transform kept for as many passes as make the Huffman code
+	 * smallest (StringMapper.compressStringsForHuffman), then a canonical Huffman code
 	 * over the string's bytes (CodeMapper's regular Huffman code). Layout:
 	 * int the deltas' minimum, int the unary string's bit length, its rank
 	 * table (DeltaMapper.writeTable), int the (transformed) string's byte
@@ -566,12 +568,12 @@ public class HuffmanWriter
 	 */
 	static byte[] huffmanCode(int[] delta) throws IOException
 	{
-		ArrayList<?> list   = StringMapper.getStringList(delta.clone(), true);
+		ArrayList<?> list   = StringMapper.getStringList(delta.clone(), false);
 		int          min    = (int) list.get(0);
 		int          bits   = (int) list.get(1);
 		int[]        table  = (int[]) list.get(2);
-		byte[]       string = (byte[]) list.get(3);
-		int[]  frequency = ArithmeticMapper.getFrequency(string);
+		int[]  frequency = new int[256];
+		byte[] string  = StringMapper.compressStringsForHuffman((byte[]) list.get(3), frequency);
 		byte[] lengths = CodeMapper.getRegularHuffmanLength(frequency);
 		byte[] code    = CodeMapper.packRegularCode(string, lengths);
 		byte[] tables  = LengthCoding.packLengths(lengths, CodeMapper.REGULAR_MAX_CODE_LENGTH);   // (no Deflate)

@@ -75,13 +75,25 @@ public class StringMapper
 	 */
 	public static void setData(int type, int iterations, int bitlength, byte[] string)
 	{
+		string[string.length - 1] = getDataByte(type, iterations, bitlength);
+	}
+
+	/**
+	 * A string's trailing data byte (see {@link #setData}).
+	 *
+	 * @param type       the transform, 0 (zero-bit) or 1 (one-bit)
+	 * @param iterations the number of compression passes (0 to 15)
+	 * @param bitlength  the number of data bits
+	 * @return the data byte
+	 */
+	public static byte getDataByte(int type, int iterations, int bitlength)
+	{
 		if (type == 1) iterations += 16;
 		int  odd_bits   = bitlength % 8;
 		byte extra_bits = 0;
 		if (odd_bits != 0) extra_bits = (byte)(8 - odd_bits);
 		extra_bits <<= 5;
-		string[string.length - 1]  = (byte) iterations;
-		string[string.length - 1] |= extra_bits;
+		return (byte) (iterations | extra_bits);
 	}
 
 	/**
@@ -1010,6 +1022,115 @@ public class StringMapper
 			return dst;
 		else
 			return src.clone();
+	}
+
+	/**
+	 * As {@link #compressStrings}, for a string whose bytes are then Huffman
+	 * coded (HuffmanWriter's H): the passes made as compressStrings makes
+	 * them, but the string kept after the number of them (none too) whose
+	 * bytes take the fewest bits to Huffman code ({@link #getHuffmanBits}; on
+	 * a tie, the fewer passes). A pass shortens the string but evens out its
+	 * bytes, so the Huffman code gains less on them: compressStrings' rule (all
+	 * the passes, if they save {@link #compress_threshold} of the bits) can
+	 * keep passes that make the code bigger, or drop ones that would make it
+	 * smaller.
+	 *
+	 * @param src       a string, with its trailing data byte
+	 * @param frequency gets the kept string's byte counts (256 entries), for
+	 *                  its Huffman code
+	 * @return the string kept: src itself if no pass is, else a new one
+	 */
+	public static byte[] compressStringsForHuffman(byte[] src, int[] frequency)
+	{
+		int bit_length     = getBitlength(src);
+		int zero_amount    = getCompressionAmount(src, bit_length, 0);
+		int one_amount     = getCompressionAmount(src, bit_length, 1);
+		int transform_type = (zero_amount <= one_amount) ? 0 : 1;
+
+		countBytes(src, src.length, frequency);
+		if (Math.min(zero_amount, one_amount) >= 0)
+			return src;
+
+		long   best_bits = getHuffmanBits(frequency);
+		byte[] best      = src;
+		int[]  counts    = new int[256];
+		// The buffers as compressStrings uses them: pass 1 into buffer1, then back and forth.
+		byte[] buffer1   = new byte[src.length * 2 + 16];
+		byte[] buffer2   = new byte[src.length * 2 + 16];
+		byte[] from      = src;
+		int    length    = bit_length;
+		int    iterations = 0;
+		int    amount;
+		do
+		{
+			byte[] to = (iterations % 2 == 0) ? buffer1 : buffer2;
+			int[] result = (transform_type == 0) ? compressZeroBits(from, length, to) : compressOneBits(from, length, to);
+			length = result[0];
+			iterations++;
+			amount = getCompressionAmount(to, length, transform_type);
+
+			// The string after this pass: its data bits' bytes, then its data byte.
+			int bytelength = getBytelength(length);
+			countBytes(to, bytelength - 1, counts);
+			counts[getDataByte(transform_type, iterations, length) & 0xFF]++;
+			long bits = getHuffmanBits(counts);
+			if (bits < best_bits)
+			{
+				best_bits = bits;
+				best      = Arrays.copyOf(to, bytelength);
+				setData(transform_type, iterations, length, best);
+				System.arraycopy(counts, 0, frequency, 0, 256);
+			}
+			from = to;
+		}
+		while (amount < 0 && iterations < 15);
+		return best;
+	}
+
+	/**
+	 * Counts the byte values of a string's first n bytes.
+	 *
+	 * @param string the bytes
+	 * @param n      how many to count
+	 * @param counts gets each byte value's count (256 entries)
+	 */
+	private static void countBytes(byte[] string, int n, int[] counts)
+	{
+		Arrays.fill(counts, 0);
+		for (int i = 0; i < n; i++)
+			counts[string[i] & 0xFF]++;
+	}
+
+	/**
+	 * The bits a Huffman code of a set of byte counts takes, its code lengths
+	 * not limited: the sum of the weights the Huffman merges make (the same
+	 * for any Huffman code of the counts; 0 for a single byte value, which
+	 * CodeMapper's regular code codes to nothing). For
+	 * {@link #compressStringsForHuffman}'s choice.
+	 *
+	 * @param frequency the count of each byte value (256 entries)
+	 * @return the bits
+	 */
+	public static long getHuffmanBits(int[] frequency)
+	{
+		long[] weight = new long[256];
+		int    n      = 0;
+		for (int f : frequency)
+			if (f > 0)
+				weight[n++] = f;
+		Arrays.sort(weight, 0, n);
+		// Two queues in order: the counts, and the merged weights (which come out in order).
+		long[] merged = new long[Math.max(n, 1)];
+		int    next   = 0, head = 0, tail = 0;
+		long   bits   = 0;
+		for (int k = 1; k < n; k++)
+		{
+			long a = (next < n && (head == tail || weight[next] <= merged[head])) ? weight[next++] : merged[head++];
+			long b = (next < n && (head == tail || weight[next] <= merged[head])) ? weight[next++] : merged[head++];
+			merged[tail++] = a + b;
+			bits += a + b;
+		}
+		return bits;
 	}
 
 	/**
