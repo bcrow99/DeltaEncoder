@@ -470,7 +470,9 @@ public class CodeMapper
 
 	/**
 	 * Decodes {@link #packRegularCode}'s output. Each code is looked up from
-	 * its first LOOKUP_BITS bits; a longer one is read bit by bit.
+	 * its first LOOKUP_BITS bits, up to three at once where they fit in those
+	 * bits (short codes, common in a skewed string); a longer one is read bit
+	 * by bit.
 	 *
 	 * @param src    the coded bytes
 	 * @param length the code lengths it was coded with (256 entries)
@@ -526,12 +528,47 @@ public class CodeMapper
 				}
 			}
 		}
-		// The bits past the end are read as zeros, and the position checked
-		// after each code.
-		long position = 0, end = 8L * src.length;
-		for(int k = 0; k < n; k++)
+		// Up to three codes at once: for each LOOKUP_BITS-bit start, the codes
+		// lookup finds one after another wholly within it (their byte values
+		// in the low three bytes, how many in bits 24-25, their bits from 26;
+		// none if the first is longer or isn't a code).
+		int[] multi = new int[1 << LOOKUP_BITS];
+		for(int p = 0; p < multi.length; p++)
 		{
-			int x = peekBits(src, position);
+			int m = 0, used = 0, got = 0;
+			while(got < 3)
+			{
+				int e = lookup[(p << used) & ((1 << LOOKUP_BITS) - 1)];
+				if(e <= 0 || used + (e >>> 8) > LOOKUP_BITS)
+					break;
+				m    |= (e & 0xFF) << (8 * got);
+				used += e >>> 8;
+				got++;
+			}
+			multi[p] = m | (got << 24) | (used << 26);
+		}
+		// The bits past the end are read as zeros, and the position checked
+		// after each lookup.
+		java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(src);   // (for peekBits' 8-byte reads)
+		long position = 0, end = 8L * src.length;
+		for(int k = 0; k < n; )
+		{
+			int x = peekBits(buffer, src, position);
+			if(k + 3 <= n)   // (the three bytes always written, the unused ones written over next)
+			{
+				int m = multi[x >>> (32 - LOOKUP_BITS)];
+				if((m >>> 24) != 0)
+				{
+					dst[k]     = (byte) m;
+					dst[k + 1] = (byte) (m >>> 8);
+					dst[k + 2] = (byte) (m >>> 16);
+					k        += (m >>> 24) & 3;
+					position += m >>> 26;
+					if(position > end)
+						throw new ArrayIndexOutOfBoundsException("the code ends early");
+					continue;
+				}
+			}
 			int e = lookup[x >>> (32 - LOOKUP_BITS)];
 			if(e < 0)
 				throw new ArrayIndexOutOfBoundsException("not a code at bit " + position);
@@ -561,21 +598,26 @@ public class CodeMapper
 			}
 			if(position > end)
 				throw new ArrayIndexOutOfBoundsException("the code ends early");
+			k++;
 		}
 		return dst;
 	}
 
 	/**
 	 * The next 32 bits of src from bit position on, the first in the high bit
-	 * (zeros past the end).
+	 * (zeros past the end): 8 bytes read at once (buffer.getLong, which the
+	 * JIT makes one read) where there are 8, else a byte at a time.
 	 *
+	 * @param buffer   src, wrapped (big-endian)
 	 * @param src      the bytes
 	 * @param position the first bit
 	 * @return the bits
 	 */
-	private static int peekBits(byte[] src, long position)
+	private static int peekBits(java.nio.ByteBuffer buffer, byte[] src, long position)
 	{
 		int  byte_index = (int) (position >>> 3);
+		if(byte_index + 8 <= src.length)
+			return (int) ((buffer.getLong(byte_index) << (position & 7)) >>> 32);
 		long x          = 0;
 		for(int j = 0; j < 5; j++)
 			x = (x << 8) | ((byte_index + j < src.length) ? src[byte_index + j] & 0xFF : 0);
