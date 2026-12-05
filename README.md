@@ -37,8 +37,8 @@ reader is at fault.
 GenericWriter and GenericReader are NativeEncoder's NativeWriter and
 NativeReader in Java alone (no C library to build). GenericWriter's
 **Quantization > Smoothing** smooths the image before it's quantized
-(SmoothMapper, the same file as NativeEncoder's: red, green and blue, or the
-colour only; a bilateral filter or anisotropic diffusion; level 0 to 10), the
+(SmoothMapper, the same file as NativeEncoder's: G, G-R and G-B, each with
+its own filter, bilateral or anisotropic, and level, 0 to 10), the
 same image to the bit as NativeWriter's and generic_writer.py's; the file
 format doesn't change. SimpleWriter2's and
 HuffmanWriter's codings in one program (the **Entropy** menu), each with the

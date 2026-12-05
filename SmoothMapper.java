@@ -1,9 +1,11 @@
 /**
  * Smoothing before quantizing (the writers' Quantization &gt; Smoothing):
- * edge-preserving noise reduction of red, green and blue, or of the colour
- * only, by a bilateral filter or anisotropic diffusion, at a level from 0
- * (none) to MAX_LEVEL. The file format doesn't change: the smoothed image is
- * what's quantized and coded, and the readers decode it as any other.
+ * edge-preserving noise reduction of three channels, G, G - R and G - B,
+ * each with its own filter (a bilateral filter or anisotropic diffusion) and
+ * level (0, none, to MAX_LEVEL); then red and blue are rebuilt from the
+ * smoothed G and differences. The file format doesn't change: the smoothed
+ * image is what's quantized and coded, and the readers decode it as any
+ * other.
  *
  * <p>Everything is in integers (the weights are rounded once into tables, the
  * sums are longs), so the Java here, the C (DeltaMapper_smooth in
@@ -14,10 +16,6 @@
  * NativeEncoder and DeltaEncoder.
  *
  * <ul>
- * <li>Channels RGB: red, green and blue each smoothed.
- * <li>Channels COLOUR: blue - green and red - green smoothed, and blue and red
- * rebuilt from green, which is left as it was: the colour noise (most of a
- * camera's, after demosaicing) goes, the brightness detail stays.
  * <li>BILATERAL: DeltaMapper.bilateralSmooth's filter (DeltaEncoder's
  * DeltaMapper, for DeltaWriter): a 5 x 5 window, spatial sigma 1.5, range
  * sigma level<sup>2</sup>; each pixel the weighted mean of its window, a
@@ -37,12 +35,8 @@ public class SmoothMapper
 	/** Not made: static methods only. */
 	private SmoothMapper() { }
 
-	/** Channels: red, green and blue each smoothed. */
-	static final int RGB    = 0;
-	/** Channels: only the colour (blue - green and red - green). */
-	static final int COLOUR = 1;
-	/** The channel choices' names, by RGB and COLOUR (the menu's). */
-	static final String[] CHANNEL_NAMES = {"Red, Green and Blue", "Color Only"};
+	/** The channels smoothed, each with its own filter and level: G, G - R, G - B. */
+	static final String[] CHANNEL_NAMES = {"G", "G-R", "G-B"};
 
 	/** The bilateral filter. */
 	static final int BILATERAL   = 0;
@@ -60,45 +54,38 @@ public class SmoothMapper
 	/** The weights' scale (12 bits). */
 	static final int ONE = 4096;
 
-	/** The largest difference between two values (colour: -255 to 255). */
+	/** The largest difference between two values (G - R, G - B: -255 to 255). */
 	static final int SPAN = 510;
 
 	/**
-	 * Red, green and blue smoothed.
+	 * Red, green and blue, smoothed: G, G - R and G - B, each through its
+	 * filter at its level (0: left as it is), then red = G - (G - R) and
+	 * blue = G - (G - B), from the smoothed ones, kept to 0 to 255.
 	 *
-	 * @param rgb      red, green and blue (0 to 255; any order, as long as
-	 *                 the second is green)
-	 * @param xdim     the width
-	 * @param ydim     the height
-	 * @param channels RGB or COLOUR
-	 * @param filter   BILATERAL or ANISOTROPIC
-	 * @param level    0 (rgb itself is returned) to MAX_LEVEL
-	 * @param threads  the threads to use
-	 * @return the smoothed channels (new arrays, unless level is 0)
+	 * @param rgb     red, green and blue (0 to 255)
+	 * @param xdim    the width
+	 * @param ydim    the height
+	 * @param filter  each channel's filter (G, G - R, G - B): BILATERAL or ANISOTROPIC
+	 * @param level   each channel's level: 0 to MAX_LEVEL
+	 * @param threads the threads to use
+	 * @return the smoothed channels (new arrays), or rgb itself if every
+	 *         level is 0
 	 */
-	public static int[][] smooth(int[][] rgb, int xdim, int ydim, int channels, int filter, int level, int threads)
+	public static int[][] smooth(int[][] rgb, int xdim, int ydim, int[] filter, int[] level, int threads)
 	{
-		if(level <= 0) return rgb;
-		level = Math.min(level, MAX_LEVEL);
+		if(level[0] <= 0 && level[1] <= 0 && level[2] <= 0) return rgb;
 		int n = xdim * ydim;
-		int[][] out = new int[3][];
-		if(channels == COLOUR)
+		int[] g = rgb[1], gr = new int[n], gb = new int[n];
+		for(int k = 0; k < n; k++) { gr[k] = g[k] - rgb[0][k]; gb[k] = g[k] - rgb[2][k]; }
+		if(level[0] > 0) g  = filter(g,  xdim, ydim, filter[0], Math.min(level[0], MAX_LEVEL), 0, 255, threads);
+		if(level[1] > 0) gr = filter(gr, xdim, ydim, filter[1], Math.min(level[1], MAX_LEVEL), -255, 255, threads);
+		if(level[2] > 0) gb = filter(gb, xdim, ydim, filter[2], Math.min(level[2], MAX_LEVEL), -255, 255, threads);
+		int[][] out = {new int[n], g.clone(), new int[n]};
+		for(int k = 0; k < n; k++)
 		{
-			// The two colour differences (from green), smoothed, then the
-			// first and last channels rebuilt from green.
-			int[] a = new int[n], b = new int[n];
-			for(int k = 0; k < n; k++) { a[k] = rgb[0][k] - rgb[1][k]; b[k] = rgb[2][k] - rgb[1][k]; }
-			a = filter(a, xdim, ydim, filter, level, -255, 255, threads);
-			b = filter(b, xdim, ydim, filter, level, -255, 255, threads);
-			out[0] = new int[n]; out[1] = rgb[1].clone(); out[2] = new int[n];
-			for(int k = 0; k < n; k++)
-			{
-				out[0][k] = Math.max(0, Math.min(255, rgb[1][k] + a[k]));
-				out[2][k] = Math.max(0, Math.min(255, rgb[1][k] + b[k]));
-			}
+			out[0][k] = Math.max(0, Math.min(255, g[k] - gr[k]));
+			out[2][k] = Math.max(0, Math.min(255, g[k] - gb[k]));
 		}
-		else
-			for(int i = 0; i < 3; i++) out[i] = filter(rgb[i], xdim, ydim, filter, level, 0, 255, threads);
 		return out;
 	}
 
