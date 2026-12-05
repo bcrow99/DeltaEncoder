@@ -355,6 +355,41 @@ public class ViewerSupport
 		return item;
 	}
 
+	// A menu item that opens a small dialog with a slider (lo..hi) and its
+	// value for each of labels, one below the other, each labelled.
+	// onChange[i] gets slider i's every new value. ref, if given, gets the
+	// sliders so the caller can move them.
+	public static JMenuItem makeSlidersDialog(JFrame parent, String title, String[] labels, int lo, int hi, int[] init,
+	                                          java.util.function.IntConsumer[] onChange, JSlider[] ref)
+	{
+		JMenuItem item   = new JMenuItem(title);
+		JDialog   dialog = new JDialog(parent, title);
+		JPanel    panel  = new JPanel(new GridBagLayout());
+		for(int i = 0; i < labels.length; i++)
+		{
+			JSlider    slider = new JSlider(lo, hi, init[i]);
+			JTextField field  = new JTextField(3);
+			java.util.function.IntConsumer on = onChange[i];
+			if(ref != null) ref[i] = slider;
+			field.setText(" " + init[i] + " ");
+			slider.addChangeListener(e -> { int v = slider.getValue(); field.setText(" " + v + " "); on.accept(v); });
+			GridBagConstraints g = new GridBagConstraints();
+			g.gridy = i; g.insets = new Insets(2, 6, 2, 6);
+			g.gridx = 0; g.anchor = GridBagConstraints.WEST; panel.add(new JLabel(labels[i]), g);
+			g.gridx = 1; g.fill = GridBagConstraints.HORIZONTAL; g.weightx = 1; panel.add(slider, g);
+			g.gridx = 2; g.fill = GridBagConstraints.NONE; g.weightx = 0; panel.add(field, g);
+		}
+		dialog.add(panel);
+		item.addActionListener(e ->
+		{
+			Point p = parent.getLocation();
+			dialog.setLocation(p.x, p.y - 60);
+			dialog.pack();
+			dialog.setVisible(true);
+		});
+		return item;
+	}
+
 	// A menu item that opens a small dialog with a number field and up/down
 	// arrows (lo..hi). onChange gets every new value.
 	public static JMenuItem makeSpinnerDialog(JFrame parent, String title, int lo, int hi, int init,

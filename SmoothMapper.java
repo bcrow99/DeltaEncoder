@@ -1,9 +1,9 @@
 /**
  * Smoothing before quantizing (the writers' Quantization &gt; Smoothing):
  * edge-preserving noise reduction of three channels, G, G - R and G - B,
- * each with its own filter (a bilateral filter or anisotropic diffusion) and
- * level (0, none, to MAX_LEVEL); then red and blue are rebuilt from the
- * smoothed G and differences. The file format doesn't change: the smoothed
+ * each through a bilateral filter and then anisotropic diffusion, each at
+ * the channel's own level for it (0, not used, to MAX_LEVEL); then red and
+ * blue are rebuilt from the smoothed G and differences. The file format doesn't change: the smoothed
  * image is what's quantized and coded, and the readers decode it as any
  * other.
  *
@@ -16,12 +16,12 @@
  * NativeEncoder and DeltaEncoder.
  *
  * <ul>
- * <li>BILATERAL: DeltaMapper.bilateralSmooth's filter (DeltaEncoder's
+ * <li>The bilateral filter: DeltaMapper.bilateralSmooth's filter (DeltaEncoder's
  * DeltaMapper, for DeltaWriter): a 5 x 5 window, spatial sigma 1.5, range
  * sigma level<sup>2</sup>; each pixel the weighted mean of its window, a
  * neighbour's weight its spatial weight times its range weight (by how far
  * its value is from the pixel's). Weights out of 4096.
- * <li>ANISOTROPIC: Perona-Malik diffusion, as DeltaMapper.anisotropicSmooth:
+ * <li>Anisotropic diffusion (Perona-Malik), as DeltaMapper.anisotropicSmooth:
  * level passes, each moving a pixel toward its 4 neighbours by lambda times
  * the conductance exp(-d<sup>2</sup>/K<sup>2</sup>) times the difference d,
  * K = 3 level + 5; but lambda 0.2, not 0.25 (at 0.25, a pattern alternating
@@ -35,14 +35,10 @@ public class SmoothMapper
 	/** Not made: static methods only. */
 	private SmoothMapper() { }
 
-	/** The channels smoothed, each with its own filter and level: G, G - R, G - B. */
+	/** The channels smoothed, each with its own levels: G, G - R, G - B. */
 	static final String[] CHANNEL_NAMES = {"G", "G-R", "G-B"};
 
-	/** The bilateral filter. */
-	static final int BILATERAL   = 0;
-	/** Anisotropic (Perona-Malik) diffusion. */
-	static final int ANISOTROPIC = 1;
-	/** The filters' names, by BILATERAL and ANISOTROPIC (the menu's). */
+	/** The filters, in the order they're applied (the sliders' names). */
 	static final String[] FILTER_NAMES = {"Bilateral", "Anisotropic"};
 
 	/** The strongest level (0: no smoothing). */
@@ -58,53 +54,41 @@ public class SmoothMapper
 	static final int SPAN = 510;
 
 	/**
-	 * Red, green and blue, smoothed: G, G - R and G - B, each through its
-	 * filter at its level (0: left as it is), then red = G - (G - R) and
-	 * blue = G - (G - B), from the smoothed ones, kept to 0 to 255.
+	 * Red, green and blue, smoothed: G, G - R and G - B, each through the
+	 * bilateral filter at its level, then anisotropic diffusion at its level
+	 * (0: that filter not used), then red = G - (G - R) and blue = G - (G -
+	 * B), from the smoothed ones, kept to 0 to 255.
 	 *
-	 * @param rgb     red, green and blue (0 to 255)
-	 * @param xdim    the width
-	 * @param ydim    the height
-	 * @param filter  each channel's filter (G, G - R, G - B): BILATERAL or ANISOTROPIC
-	 * @param level   each channel's level: 0 to MAX_LEVEL
-	 * @param threads the threads to use
+	 * @param rgb         red, green and blue (0 to 255)
+	 * @param xdim        the width
+	 * @param ydim        the height
+	 * @param bilateral   each channel's bilateral level (G, G - R, G - B): 0 to MAX_LEVEL
+	 * @param anisotropic each channel's anisotropic level: 0 to MAX_LEVEL
+	 * @param threads     the threads to use
 	 * @return the smoothed channels (new arrays), or rgb itself if every
 	 *         level is 0
 	 */
-	public static int[][] smooth(int[][] rgb, int xdim, int ydim, int[] filter, int[] level, int threads)
+	public static int[][] smooth(int[][] rgb, int xdim, int ydim, int[] bilateral, int[] anisotropic, int threads)
 	{
-		if(level[0] <= 0 && level[1] <= 0 && level[2] <= 0) return rgb;
+		boolean any = false;
+		for(int c = 0; c < 3; c++) any |= bilateral[c] > 0 || anisotropic[c] > 0;
+		if(!any) return rgb;
 		int n = xdim * ydim;
-		int[] g = rgb[1], gr = new int[n], gb = new int[n];
-		for(int k = 0; k < n; k++) { gr[k] = g[k] - rgb[0][k]; gb[k] = g[k] - rgb[2][k]; }
-		if(level[0] > 0) g  = filter(g,  xdim, ydim, filter[0], Math.min(level[0], MAX_LEVEL), 0, 255, threads);
-		if(level[1] > 0) gr = filter(gr, xdim, ydim, filter[1], Math.min(level[1], MAX_LEVEL), -255, 255, threads);
-		if(level[2] > 0) gb = filter(gb, xdim, ydim, filter[2], Math.min(level[2], MAX_LEVEL), -255, 255, threads);
-		int[][] out = {new int[n], g.clone(), new int[n]};
+		int[][] ch = {rgb[1], new int[n], new int[n]};
+		for(int k = 0; k < n; k++) { ch[1][k] = rgb[1][k] - rgb[0][k]; ch[2][k] = rgb[1][k] - rgb[2][k]; }
+		for(int c = 0; c < 3; c++)
+		{
+			int lo = (c == 0) ? 0 : -255;
+			if(bilateral[c] > 0)   ch[c] = bilateral(ch[c], xdim, ydim, Math.min(bilateral[c], MAX_LEVEL), threads);
+			if(anisotropic[c] > 0) ch[c] = anisotropic(ch[c], xdim, ydim, Math.min(anisotropic[c], MAX_LEVEL), lo, 255, threads);
+		}
+		int[][] out = {new int[n], ch[0].clone(), new int[n]};
 		for(int k = 0; k < n; k++)
 		{
-			out[0][k] = Math.max(0, Math.min(255, g[k] - gr[k]));
-			out[2][k] = Math.max(0, Math.min(255, g[k] - gb[k]));
+			out[0][k] = Math.max(0, Math.min(255, ch[0][k] - ch[1][k]));
+			out[2][k] = Math.max(0, Math.min(255, ch[0][k] - ch[2][k]));
 		}
 		return out;
-	}
-
-	/**
-	 * One channel through a filter.
-	 *
-	 * @param src     the channel
-	 * @param xdim    the width
-	 * @param ydim    the height
-	 * @param filter  BILATERAL or ANISOTROPIC
-	 * @param level   1 to MAX_LEVEL
-	 * @param lo      the least value
-	 * @param hi      the greatest value
-	 * @param threads the threads to use
-	 * @return the smoothed channel
-	 */
-	static int[] filter(int[] src, int xdim, int ydim, int filter, int level, int lo, int hi, int threads)
-	{
-		return (filter == ANISOTROPIC) ? anisotropic(src, xdim, ydim, level, lo, hi, threads) : bilateral(src, xdim, ydim, level, threads);
 	}
 
 	// ---- The bilateral filter -------------------------------------------------

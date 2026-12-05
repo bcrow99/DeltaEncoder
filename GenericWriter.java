@@ -22,9 +22,9 @@ import javax.swing.*;
 // same time, for a small cost per band boundary.
 //
 // Quantization > Smoothing smooths the image before it's quantized
-// (SmoothMapper: G, G-R and G-B, each with its own filter, bilateral or
-// anisotropic, and level, 0, none, to 10): edge-preserving noise reduction,
-// which costs a little detail and saves bits. The files
+// (SmoothMapper: G, G-R and G-B, each with its own Bilateral and Anisotropic
+// levels, 0, not used, to 10, the bilateral filter first): edge-preserving
+// noise reduction, which costs a little detail and saves bits. The files
 // are the same format (a reader decodes the smoothed image); the smoothing
 // is the same, to the bit, as NativeWriter's and DeltaEncoder3's
 // generic_writer.py's.
@@ -254,15 +254,15 @@ public class GenericWriter
 	 */
 	int correction  = 0;
 	/**
-	 * Quantization &gt; Smoothing: each channel's filter (G, G-R, G-B;
-	 * SmoothMapper.BILATERAL or ANISOTROPIC).
+	 * Quantization &gt; Smoothing: each channel's bilateral level (G, G-R,
+	 * G-B; 0: not used, to SmoothMapper.MAX_LEVEL).
 	 */
-	int[] smooth_filter = new int[3];
+	int[] smooth_bilateral   = new int[3];
 	/**
-	 * Quantization &gt; Smoothing: each channel's level (G, G-R, G-B; 0:
-	 * none, to SmoothMapper.MAX_LEVEL).
+	 * Quantization &gt; Smoothing: each channel's anisotropic level (G, G-R,
+	 * G-B; 0: not used, to SmoothMapper.MAX_LEVEL).
 	 */
-	int[] smooth_level  = new int[3];
+	int[] smooth_anisotropic = new int[3];
 	/**
 	 * How many independently decodable bands Save writes; at most MAX_BANDS,
 	 * and fewer if bands would have under BAND_MIN_ROWS rows.
@@ -292,16 +292,18 @@ public class GenericWriter
 	 */
 	JSlider pquant_slider, pshift_slider, corr_slider;
 	/**
-	 * The Smoothing level sliders (G, G-R, G-B; Reset moves them).
+	 * The Smoothing sliders, G's bilateral and anisotropic, then G-R's, then
+	 * G-B's (Reset moves them).
 	 */
-	JSlider[] smooth_slider = new JSlider[3];
+	JSlider[] smooth_slider = new JSlider[6];
 
 	/**
 	 * The smoothed image (smoothedSource), kept until the smoothing changes.
 	 */
 	int[][] smoothed;
 	/**
-	 * The smoothing smoothed was made with: the filters, then the levels.
+	 * The smoothing smoothed was made with: the bilateral levels, then the
+	 * anisotropic.
 	 */
 	int[]   smoothed_with;
 
@@ -400,7 +402,7 @@ public class GenericWriter
 		open_item.addActionListener(e -> { FileDialog fd = new FileDialog(frame, "Open Image", FileDialog.LOAD); fd.setVisible(true); if(fd.getFile() != null) new GenericWriter(fd.getDirectory() + fd.getFile()); });
 		file_menu.add(open_item); file_menu.addSeparator();
 		JMenuItem reset_item = new JMenuItem("Reset");
-		reset_item.addActionListener(e -> { pixel_quant = 0; pixel_shift = 0; correction = 0; Arrays.fill(smooth_level, 0); pquant_slider.setValue(0); pshift_slider.setValue(0); corr_slider.setValue(0); for(JSlider s : smooth_slider) s.setValue(0); apply(); });
+		reset_item.addActionListener(e -> { pixel_quant = 0; pixel_shift = 0; correction = 0; Arrays.fill(smooth_bilateral, 0); Arrays.fill(smooth_anisotropic, 0); pquant_slider.setValue(0); pshift_slider.setValue(0); corr_slider.setValue(0); for(JSlider s : smooth_slider) s.setValue(0); apply(); });
 		file_menu.add(reset_item);
 		JMenuItem save_item = new JMenuItem("Save"); save_item.addActionListener(new SaveHandler()); file_menu.add(save_item);
 		JCheckBoxMenuItem check_item = new JCheckBoxMenuItem("Decode Check", decode_check);
@@ -412,27 +414,17 @@ public class GenericWriter
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Resolution", 0, 10, pixel_quant, v -> { pixel_quant = v; apply(); }, ss)); pquant_slider = ss[0];
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Color Resolution", 0, 7, pixel_shift, v -> { pixel_shift = v; apply(); }, ss)); pshift_slider = ss[0];
 		// Smoothing (a submenu): the image smoothed before it's quantized
-		// (SmoothMapper): G, G-R and G-B, each with its filter and level (0:
-		// none).
+		// (SmoothMapper): G, G-R and G-B, each opening its two sliders, the
+		// bilateral level and the anisotropic (0: not used).
 		JMenu smooth_menu = new JMenu("Smoothing");
 		for(int c = 0; c < 3; c++)
 		{
 			int ch = c;
-			JMenu channel_menu = new JMenu(SmoothMapper.CHANNEL_NAMES[c]);
-			ButtonGroup filter_group = new ButtonGroup();
-			for(int f = 0; f < SmoothMapper.FILTER_NAMES.length; f++)
-			{
-				int choice = f;
-				JRadioButtonMenuItem item = new JRadioButtonMenuItem(SmoothMapper.FILTER_NAMES[f], f == smooth_filter[c]);
-				item.addActionListener(e -> { smooth_filter[ch] = choice; if(smooth_level[ch] > 0) apply(); });
-				filter_group.add(item);
-				channel_menu.add(item);
-			}
-			channel_menu.addSeparator();
-			channel_menu.add(ViewerSupport.makeSliderDialog(frame, SmoothMapper.CHANNEL_NAMES[c] + " Smoothing Level", 0, SmoothMapper.MAX_LEVEL, smooth_level[c],
-			                                                v -> { smooth_level[ch] = v; apply(); }, ss));
-			smooth_slider[c] = ss[0];
-			smooth_menu.add(channel_menu);
+			JSlider[] two = new JSlider[2];
+			java.util.function.IntConsumer[] on = {v -> { smooth_bilateral[ch] = v; apply(); }, v -> { smooth_anisotropic[ch] = v; apply(); }};
+			smooth_menu.add(ViewerSupport.makeSlidersDialog(frame, SmoothMapper.CHANNEL_NAMES[c], SmoothMapper.FILTER_NAMES, 0, SmoothMapper.MAX_LEVEL,
+			                                                new int[] {smooth_bilateral[c], smooth_anisotropic[c]}, on, two));
+			smooth_slider[2 * c] = two[0]; smooth_slider[2 * c + 1] = two[1];
 		}
 		quant_menu.add(smooth_menu);
 		// Error Correction (below a separator) is not a quantizing step: it blends
@@ -518,10 +510,10 @@ public class GenericWriter
 	 */
 	int[][] smoothedSource()
 	{
-		if(smooth_level[0] == 0 && smooth_level[1] == 0 && smooth_level[2] == 0) return source;
-		int[] with = {smooth_filter[0], smooth_filter[1], smooth_filter[2], smooth_level[0], smooth_level[1], smooth_level[2]};
+		int[] with = {smooth_bilateral[0], smooth_bilateral[1], smooth_bilateral[2], smooth_anisotropic[0], smooth_anisotropic[1], smooth_anisotropic[2]};
+		if(Arrays.equals(with, new int[6])) return source;
 		if(smoothed != null && Arrays.equals(with, smoothed_with)) return smoothed;
-		smoothed      = SmoothMapper.smooth(source, image_xdim, image_ydim, smooth_filter, smooth_level, Runtime.getRuntime().availableProcessors());
+		smoothed      = SmoothMapper.smooth(source, image_xdim, image_ydim, smooth_bilateral, smooth_anisotropic, Runtime.getRuntime().availableProcessors());
 		smoothed_with = with;
 		return smoothed;
 	}
