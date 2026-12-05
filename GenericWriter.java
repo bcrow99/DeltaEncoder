@@ -21,6 +21,14 @@ import javax.swing.*;
 // image into up to MAX_BANDS bands of rows that a reader can decode at the
 // same time, for a small cost per band boundary.
 //
+// Quantization > Smoothing smooths the image before it's quantized
+// (SmoothMapper: red, green and blue, or the colour only; the bilateral
+// filter or anisotropic diffusion; level 0, none, to 10): edge-preserving
+// noise reduction, which costs a little detail and saves bits. The files
+// are the same format (a reader decodes the smoothed image); the smoothing
+// is the same, to the bit, as NativeWriter's and DeltaEncoder3's
+// generic_writer.py's.
+//
 // The Delta menu chooses the deltas:
 //   LS:  every interior pixel predicted by the least-squares fit from the rows
 //        above (DeltaMapper.RowFit, the wide clamp: the window is the RADIUS
@@ -246,6 +254,21 @@ public class GenericWriter
 	 */
 	int correction  = 0;
 	/**
+	 * Quantization &gt; Smoothing: which channels are smoothed before
+	 * quantizing (SmoothMapper.RGB or COLOUR).
+	 */
+	int smooth_channels = SmoothMapper.RGB;
+	/**
+	 * Quantization &gt; Smoothing: the filter (SmoothMapper.BILATERAL or
+	 * ANISOTROPIC).
+	 */
+	int smooth_filter   = SmoothMapper.BILATERAL;
+	/**
+	 * Quantization &gt; Smoothing: the level (0: none, to
+	 * SmoothMapper.MAX_LEVEL).
+	 */
+	int smooth_level    = 0;
+	/**
 	 * How many independently decodable bands Save writes; at most MAX_BANDS,
 	 * and fewer if bands would have under BAND_MIN_ROWS rows.
 	 */
@@ -272,7 +295,16 @@ public class GenericWriter
 	/**
 	 * The Quantization sliders (Reset moves them).
 	 */
-	JSlider pquant_slider, pshift_slider, corr_slider;
+	JSlider pquant_slider, pshift_slider, corr_slider, smooth_slider;
+
+	/**
+	 * The smoothed image (smoothedSource), kept until the smoothing changes.
+	 */
+	int[][] smoothed;
+	/**
+	 * The smoothing smoothed was made with: channels, filter, level.
+	 */
+	int[]   smoothed_with;
 
 	// ---- Results of the last Apply (read by Save) ---------------------------
 	/**
@@ -369,7 +401,7 @@ public class GenericWriter
 		open_item.addActionListener(e -> { FileDialog fd = new FileDialog(frame, "Open Image", FileDialog.LOAD); fd.setVisible(true); if(fd.getFile() != null) new GenericWriter(fd.getDirectory() + fd.getFile()); });
 		file_menu.add(open_item); file_menu.addSeparator();
 		JMenuItem reset_item = new JMenuItem("Reset");
-		reset_item.addActionListener(e -> { pixel_quant = 0; pixel_shift = 0; correction = 0; pquant_slider.setValue(0); pshift_slider.setValue(0); corr_slider.setValue(0); apply(); });
+		reset_item.addActionListener(e -> { pixel_quant = 0; pixel_shift = 0; correction = 0; smooth_level = 0; pquant_slider.setValue(0); pshift_slider.setValue(0); corr_slider.setValue(0); smooth_slider.setValue(0); apply(); });
 		file_menu.add(reset_item);
 		JMenuItem save_item = new JMenuItem("Save"); save_item.addActionListener(new SaveHandler()); file_menu.add(save_item);
 		JCheckBoxMenuItem check_item = new JCheckBoxMenuItem("Decode Check", decode_check);
@@ -380,6 +412,30 @@ public class GenericWriter
 		JSlider[] ss = new JSlider[1];
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Resolution", 0, 10, pixel_quant, v -> { pixel_quant = v; apply(); }, ss)); pquant_slider = ss[0];
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Color Resolution", 0, 7, pixel_shift, v -> { pixel_shift = v; apply(); }, ss)); pshift_slider = ss[0];
+		// Smoothing (a submenu): the image smoothed before it's quantized
+		// (SmoothMapper): which channels, the filter, and the level (0: none).
+		JMenu smooth_menu = new JMenu("Smoothing");
+		ButtonGroup channel_group = new ButtonGroup(), filter_group = new ButtonGroup();
+		for(int c = 0; c < SmoothMapper.CHANNEL_NAMES.length; c++)
+		{
+			int choice = c;
+			JRadioButtonMenuItem item = new JRadioButtonMenuItem(SmoothMapper.CHANNEL_NAMES[c], c == smooth_channels);
+			item.addActionListener(e -> { smooth_channels = choice; if(smooth_level > 0) apply(); });
+			channel_group.add(item);
+			smooth_menu.add(item);
+		}
+		smooth_menu.addSeparator();
+		for(int f = 0; f < SmoothMapper.FILTER_NAMES.length; f++)
+		{
+			int choice = f;
+			JRadioButtonMenuItem item = new JRadioButtonMenuItem(SmoothMapper.FILTER_NAMES[f], f == smooth_filter);
+			item.addActionListener(e -> { smooth_filter = choice; if(smooth_level > 0) apply(); });
+			filter_group.add(item);
+			smooth_menu.add(item);
+		}
+		smooth_menu.addSeparator();
+		smooth_menu.add(ViewerSupport.makeSliderDialog(frame, "Smoothing Level", 0, SmoothMapper.MAX_LEVEL, smooth_level, v -> { smooth_level = v; apply(); }, ss)); smooth_slider = ss[0];
+		quant_menu.add(smooth_menu);
 		// Error Correction (below a separator) is not a quantizing step: it blends
 		// the preview back toward the original by correction/10. Preview only;
 		// the saved file is unaffected.
@@ -455,7 +511,25 @@ public class GenericWriter
 	// ---- Apply --------------------------------------------------------------
 
 	/**
-	 * Blue, green and red, resized and quantized.
+	 * The image to quantize: the original, or, with Quantization &gt;
+	 * Smoothing's level above 0, the original smoothed (SmoothMapper), kept
+	 * until the smoothing changes.
+	 *
+	 * @return blue, green and red
+	 */
+	int[][] smoothedSource()
+	{
+		if(smooth_level == 0) return source;
+		int[] with = {smooth_channels, smooth_filter, smooth_level};
+		if(smoothed != null && Arrays.equals(with, smoothed_with)) return smoothed;
+		smoothed      = SmoothMapper.smooth(source, image_xdim, image_ydim, smooth_channels, smooth_filter, smooth_level, Runtime.getRuntime().availableProcessors());
+		smoothed_with = with;
+		return smoothed;
+	}
+
+	/**
+	 * Blue, green and red (smoothed, if Smoothing is on: smoothedSource),
+	 * resized and quantized.
 	 *
 	 * @param size  the quantized size
 	 * @param quant the Pixel Resolution
@@ -464,10 +538,10 @@ public class GenericWriter
 	 */
 	int[][] quantizedChannels(int[] size, int quant, int shift)
 	{
-		int[][] q = new int[3][];
+		int[][] q = new int[3][], src = smoothedSource();
 		ViewerSupport.parallel(3, i ->
 		{
-			int[] ch = source[i];
+			int[] ch = src[i];
 			if(quant != 0) ch = ResizeMapper.resize2(ch, image_xdim, size[0], size[1]);
 			q[i] = DeltaMapper.quantizeChannel(ch, shift);
 		});
