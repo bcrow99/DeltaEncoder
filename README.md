@@ -60,6 +60,21 @@ when quantized; smaller than both Huffman codings'), and decode about three
 times as fast (Context tables format 'T' 2; GenericReader still reads
 version 1, which used the context aware coding's contexts).
 
+GenericWriter and GenericReader also code **deep images**: 16-bit PNGs whose
+values have more than 8 bits, such as ArwDemosaic's camera colours (14 bits).
+The precision is found from the values (DeepImage), and everything is coded
+at it: Color Resolution then drops up to depth - 1 bits, and every coding,
+delta type and band count works as for 8 bits. Smoothing is off for them (it's
+built for 8-bit values). The preview shows camera colours with their white
+balance, colour matrix and sRGB curve, from the PNG's text entries. The file
+starts with a prefix (DeepImage: 'D', the depth and the PNG's profile, gamma
+and text entries), then is the usual format; 8-bit images' files are
+unchanged. `java GenericReader file [out.png]` writes the decoded image: a
+deep one as a 16-bit PNG with its profile and text entries (byte-identical to
+the original when coded losslessly), an 8-bit one as an ordinary PNG. Deep
+files are Java only for now: NativeEncoder and DeltaEncoder3 don't read or
+write them yet.
+
 HuffmanWriter2 and HuffmanReader2 have a Huffman coding of their own: the
 deltas (least-squares or average, the **Delta** menu) are coded directly, with
 no unary strings, by Huffman tables chosen from each delta's neighbours (how big
@@ -97,15 +112,18 @@ exactly. It also decrypts Sony's private block for the camera's white
 balance. `java ArwReader file.ARW [out.raw]` prints what it read, and with
 out.raw writes the values as little-endian 16-bit words.
 
-ArwDemosaic turns those values into red, green and blue images of shorts:
-the black level off, the camera's white balance on, then Malvar, He and
-Cutler's gradient-corrected interpolation for each well's two missing
-colours, over the camera's crop. That gives the camera's own linear colours
-(0 to 15871 on the A7 IV); the camera's colour matrix and the sRGB curve then
-make them standard sRGB, in 16 bits (0 to 65535), which keeps every step of
-the 14-bit data. The levels come within 0.01-0.03% of LibRaw's, and the
-pixels agree with its DCB to about 49 dB in sRGB (56 dB linear). The colour
-matrix is in a table by camera model (the A7 IV's for now). `java ArwDemosaic
-file.ARW out.png [--linear] [--no-white-balance]` writes a 16-bit-per-channel
-PNG, sRGB, or with --linear the camera's linear colours (values times 4,
-gamma 1).
+ArwDemosaic turns those values into red, green and blue images of shorts at
+the sensor's precision: the black level off, then Malvar, He and Cutler's
+gradient-corrected interpolation for each well's two missing colours, over
+the camera's crop. By default nothing else is applied: the values are the
+camera's own linear colours (0 to 15871 on the A7 IV), which compress best
+(white balance alone stretches red and blue by about 2). What's needed to
+show them goes into the PNG instead: an ICC profile (the camera's colour
+matrix with the white balance folded in, and a linear curve), which
+colour-managed programs such as Photoshop use, and text entries with the
+camera model, levels, white balance and matrices. --white-balance applies
+the white balance to the values; --srgb gives standard sRGB in 16 bits (white
+balance, colour matrix and sRGB curve; within 0.01% of LibRaw's levels). The
+colour matrix is in a table by camera model (the A7 IV's for now).
+`java ArwDemosaic file.ARW out.png [--white-balance | --srgb]` writes a
+16-bit-per-channel PNG (linear values times 4).

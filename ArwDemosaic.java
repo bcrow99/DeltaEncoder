@@ -10,25 +10,30 @@ import java.util.zip.Deflater;
  * Turns an ARW's raw sensor values (ArwReader) into red, green and blue
  * images, in plain Java, keeping the sensor's precision.
  * <p>
- * The steps: take off the black level, apply the camera's white balance,
- * clip at the full-well value, and fill in each well's two missing colours
- * by Malvar, He and Cutler's gradient-corrected interpolation (2004): the
- * neighbours of the colour wanted, corrected by how the well's own colour
+ * The steps: take off the black level, optionally apply the camera's white
+ * balance, clip at the full-well value, and fill in each well's two missing
+ * colours by Malvar, He and Cutler's gradient-corrected interpolation (2004):
+ * the neighbours of the colour wanted, corrected by how the well's own colour
  * changes around it, with fixed 5 x 5 weights. The result of
  * {@link #demosaic} is the camera's own linear colours, over the camera's
  * crop, as three arrays of shorts holding 0 to whiteLevel - blackLevel
  * (15871 on the A7 IV, so about 14 bits).
  * <p>
- * {@link #toSrgb} then makes them standard: the camera's colour matrix turns
- * its colours into sRGB's (the same red, green, blue and white as BT.709),
- * and the sRGB curve encodes them, into 16-bit values (0 to 65535, kept in
- * shorts: read them with {@code & 0xffff}). Sixteen bits keep every step of
- * the 14-bit data: the curve stretches the shadows (one raw step there is
- * about 50 output steps) and compresses the highlights (about 2).
+ * By default nothing else is done to the values: no white balance, no colour
+ * matrix, no curve, which is also what compresses best (white balance alone
+ * stretches red and blue by about 2). What's needed to show them right goes
+ * into the PNG instead ({@link #writePng}): an ICC colour profile (the
+ * camera's colour matrix, with the white balance folded in, and a linear
+ * curve), which colour-managed programs such as Photoshop use to display the
+ * image correctly, and text entries with the camera model, levels, white
+ * balance and matrices for other programs.
  * <p>
- * {@link #writePng} saves either as a 16-bit-per-channel PNG (PNG allows 16
- * bits a channel), marked sRGB, or for the linear colours (times 4) marked
- * gamma 1.
+ * {@link #toSrgb}, or {@link #demosaic} given a matrix, instead turns them
+ * into standard sRGB: the camera's colour matrix and the sRGB curve, as
+ * 16-bit values (0 to 65535, kept in shorts: read them with {@code & 0xffff}).
+ * Sixteen bits keep every step of the 14-bit data: the curve stretches the
+ * shadows (one raw step there is about 50 output steps) and compresses the
+ * highlights (about 2).
  */
 public class ArwDemosaic
 {
@@ -280,6 +285,126 @@ public class ArwDemosaic
             {(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det}};
     }
 
+    /**
+     * The camera's colour matrix as the table has it: XYZ (D65) to the
+     * camera's colours, times 10000, row by row.
+     *
+     * @param model the camera model, as ArwReader reads it
+     * @return 9 numbers, or null for a camera not in the table
+     */
+    public static int[] cameraFromXyz(String model)
+    {
+        int[] coefficients = CAMERA_FROM_XYZ.get(model);
+        return coefficients == null ? null : coefficients.clone();
+    }
+
+    /** Bradford adaptation from D65 to D50, the white of ICC profiles. */
+    private static final double[][] D50_FROM_D65 = {
+        {1.0478112, 0.0228866, -0.0501270},
+        {0.0295424, 0.9904844, -0.0170491},
+        {-0.0092345, 0.0150436, 0.7521316}};
+
+    /**
+     * An ICC colour profile (version 2.1, matrix and linear curves) for the
+     * values as written: what a PNG value of 0 to 65535 in each channel means
+     * in colour. Colour-managed programs use it to show the image right.
+     *
+     * @param srgbFromCamera the matrix from {@link #srgbFromCamera}
+     * @param whiteBalance the white balance still to be applied to the values
+     *                     (red, green, blue), or null if it has been
+     * @param fullScale the PNG value of the camera's full scale (top * scale)
+     * @param description the profile's name
+     * @return the profile
+     */
+    public static byte[] iccProfile(double[][] srgbFromCamera, double[] whiteBalance, int fullScale, String description)
+    {
+        // PNG value v (0 to 1) -> balanced camera value -> linear sRGB -> XYZ D65 -> XYZ D50.
+        double[] balance = whiteBalance != null ? whiteBalance : new double[] {1, 1, 1};
+        double toCamera = 65535.0 / fullScale;
+        double[][] xyz = multiply(D50_FROM_D65, multiply(XYZ_FROM_SRGB, srgbFromCamera));
+        double[][] columns = new double[3][3];   // columns[c] = XYZ of channel c at 1
+        for (int c = 0; c < 3; c++)
+            for (int k = 0; k < 3; k++)
+                columns[c][k] = xyz[k][c] * balance[c] * toCamera;
+
+        java.nio.ByteBuffer icc = java.nio.ByteBuffer.allocate(1024);
+        String[] tags = {"desc", "cprt", "wtpt", "rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC"};
+        int tableAt = 128, dataAt = tableAt + 4 + 12 * tags.length;
+        icc.position(dataAt);
+        int[][] where = new int[tags.length][2];
+        // desc: textDescriptionType (ASCII name, empty Unicode and ScriptCode parts)
+        where[0][0] = icc.position();
+        byte[] name = (description + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        icc.put("desc".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(0).putInt(name.length).put(name);
+        icc.putInt(0).putInt(0).putShort((short) 0).put((byte) 0).put(new byte[67]);
+        where[0][1] = icc.position() - where[0][0];
+        align(icc);
+        // cprt: textType
+        where[1][0] = icc.position();
+        icc.put("text".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(0)
+           .put("No copyright, use freely\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        where[1][1] = icc.position() - where[1][0];
+        align(icc);
+        // wtpt and the three columns: XYZType
+        double[][] xyzTags = {{0.9642, 1.0, 0.8249}, columns[0], columns[1], columns[2]};
+        for (int t = 0; t < 4; t++)
+        {
+            where[2 + t][0] = icc.position();
+            icc.put("XYZ ".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(0);
+            for (double v : xyzTags[t])
+                icc.putInt((int) Math.round(v * 65536));
+            where[2 + t][1] = 20;
+        }
+        // one linear curve (curveType with no points), shared by all three channels
+        int curveAt = icc.position();
+        icc.put("curv".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(0).putInt(0);
+        for (int t = 6; t < 9; t++)
+        {
+            where[t][0] = curveAt;
+            where[t][1] = 12;
+        }
+        int size = icc.position();
+
+        // the header
+        icc.putInt(0, size);
+        icc.putInt(8, 0x02100000);   // version 2.1
+        putAscii(icc, 12, "mntrRGB XYZ ");   // display class, RGB data, XYZ connection space
+        icc.putShort(24, (short) 2026).putShort(26, (short) 1).putShort(28, (short) 1);
+        putAscii(icc, 36, "acsp");
+        icc.putInt(68, (int) Math.round(0.9642 * 65536)).putInt(72, 65536).putInt(76, (int) Math.round(0.8249 * 65536));
+        // the tag table
+        icc.putInt(tableAt, tags.length);
+        for (int t = 0; t < tags.length; t++)
+        {
+            putAscii(icc, tableAt + 4 + 12 * t, tags[t]);
+            icc.putInt(tableAt + 8 + 12 * t, where[t][0]);
+            icc.putInt(tableAt + 12 + 12 * t, where[t][1]);
+        }
+        return java.util.Arrays.copyOf(icc.array(), size);
+    }
+
+    private static void putAscii(java.nio.ByteBuffer b, int at, String text)
+    {
+        for (int i = 0; i < text.length(); i++)
+            b.put(at + i, (byte) text.charAt(i));
+    }
+
+    private static void align(java.nio.ByteBuffer b)
+    {
+        while (b.position() % 4 != 0)
+            b.put((byte) 0);
+    }
+
+    private static double[][] multiply(double[][] a, double[][] b)
+    {
+        double[][] c = new double[3][3];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                for (int k = 0; k < 3; k++)
+                    c[i][j] += a[i][k] * b[k][j];
+        return c;
+    }
+
     /** The sRGB curve: a linear value 0 to 1 encoded, 0 to 1. */
     private static double srgbCurve(double v)
     {
@@ -354,8 +479,8 @@ public class ArwDemosaic
 
     /**
      * Writes red, green and blue arrays as a 16-bit RGB PNG, each value
-     * multiplied by `scale`: 1 for sRGB values from {@link #toSrgb} (marked
-     * sRGB), 4 for the linear values from {@link #demosaic} (marked gamma 1).
+     * multiplied by `scale`: 1 for sRGB values (marked sRGB), 4 for linear
+     * values (marked gamma 1).
      *
      * @param path the PNG file
      * @param rgb {red, green, blue}, each width * height, row by row
@@ -367,6 +492,26 @@ public class ArwDemosaic
      */
     public static void writePng(String path, short[][] rgb, int width, int height, int scale, boolean srgb)
             throws IOException
+    {
+        writePng(path, rgb, width, height, scale, srgb, null, null);
+    }
+
+    /**
+     * Writes red, green and blue arrays as a 16-bit RGB PNG, each value
+     * multiplied by `scale`, with an ICC colour profile and text entries.
+     *
+     * @param path the PNG file
+     * @param rgb {red, green, blue}, each width * height, row by row
+     * @param width the image width
+     * @param height the image height
+     * @param scale what to multiply each value by (the result must fit in 16 bits)
+     * @param srgb true if the values are sRGB (then marked so, and no profile is written)
+     * @param iccProfile a colour profile for the values (from {@link #iccProfile}), or null
+     * @param text keyword and text pairs for tEXt entries (Latin-1, keywords up to 79 characters), or null
+     * @throws IOException if the file can't be written
+     */
+    public static void writePng(String path, short[][] rgb, int width, int height, int scale, boolean srgb,
+                                byte[] iccProfile, java.util.Map<String, String> text) throws IOException
     {
         // The pixel data is one zlib stream, deflated in parallel: bands of rows deflated on their own,
         // each ending on a byte boundary (a sync flush), then joined, with the Adler-32 checksums combined.
@@ -445,7 +590,32 @@ public class ArwDemosaic
                 chunk(out, "gAMA", new byte[] {0, 0, (byte) 0xb1, (byte) 0x8f});   // 45455, for readers without sRGB
             }
             else
+            {
                 chunk(out, "gAMA", new byte[] {0, 1, (byte) 0x86, (byte) 0xa0});   // 100000: gamma 1, linear
+                if (iccProfile != null)
+                {
+                    ByteArrayOutputStream icc = new ByteArrayOutputStream();
+                    icc.write("Camera RGB".getBytes("ISO-8859-1"));
+                    icc.write(0);   // end of the name
+                    icc.write(0);   // compression: deflate
+                    try (java.util.zip.DeflaterOutputStream z = new java.util.zip.DeflaterOutputStream(icc))
+                    {
+                        z.write(iccProfile);
+                    }
+                    chunk(out, "iCCP", icc.toByteArray());
+                }
+            }
+            if (text != null)
+            {
+                for (java.util.Map.Entry<String, String> entry : text.entrySet())
+                {
+                    ByteArrayOutputStream t = new ByteArrayOutputStream();
+                    t.write(entry.getKey().getBytes("ISO-8859-1"));
+                    t.write(0);
+                    t.write(entry.getValue().getBytes("ISO-8859-1"));
+                    chunk(out, "tEXt", t.toByteArray());
+                }
+            }
 
             // One IDAT chunk per band (the zlib header in the first, the checksum in the last).
             for (int k = 0; k < bands; k++)
@@ -498,29 +668,30 @@ public class ArwDemosaic
     }
 
     /**
-     * java ArwDemosaic file.ARW out.png [--linear] [--no-white-balance]:
-     * demosaics an ARW into a 16-bit PNG, in sRGB (the camera's colour
-     * matrix and the sRGB curve), or with --linear in the camera's own
-     * linear colours (values times 4); with the camera's white balance unless
-     * told not to.
+     * java ArwDemosaic file.ARW out.png [--white-balance | --srgb]: demosaics
+     * an ARW into a 16-bit PNG. By default the camera's own linear colours,
+     * with only the black level taken off (values times 4), plus an ICC
+     * profile and text entries saying how to show them; --white-balance also
+     * applies the camera's white balance; --srgb gives standard sRGB (white
+     * balance, colour matrix and sRGB curve).
      *
-     * @param args the ARW file, the PNG to write, and the options
+     * @param args the ARW file, the PNG to write, and an option
      * @throws IOException if a file can't be read or written
      */
     public static void main(String[] args) throws IOException
     {
         if (args.length < 2)
         {
-            System.out.println("Usage: java ArwDemosaic file.ARW out.png [--linear] [--no-white-balance]");
+            System.out.println("Usage: java ArwDemosaic file.ARW out.png [--white-balance | --srgb]");
             return;
         }
-        boolean linear = false, balance = true;
+        boolean balance = false, srgb = false;
         for (int i = 2; i < args.length; i++)
         {
-            if (args[i].equals("--linear"))
-                linear = true;
-            else if (args[i].equals("--no-white-balance"))
-                balance = false;
+            if (args[i].equals("--white-balance"))
+                balance = true;
+            else if (args[i].equals("--srgb"))
+                srgb = true;
             else
             {
                 System.out.println("Unknown option " + args[i]);
@@ -530,20 +701,58 @@ public class ArwDemosaic
         long start = System.nanoTime();
         ArwReader arw = ArwReader.read(args[0]);
         double[][] matrix = srgbFromCamera(arw.model);
-        if (!linear && matrix == null)
+        if (srgb && matrix == null)
         {
-            System.out.println(args[0] + ": no colour matrix for " + arw.model + "; use --linear for the camera's own colours");
+            System.out.println(args[0] + ": no colour matrix for " + arw.model + "; leave out --srgb for the camera's own colours");
+            return;
+        }
+        if ((srgb || balance) && arw.whiteBalance == null)
+        {
+            System.out.println(args[0] + ": the file has no white balance to apply");
             return;
         }
         long read = System.nanoTime();
-        short[][] rgb = demosaic(arw, balance ? arw.whiteBalance : null, linear ? null : matrix);
+        short[][] rgb = demosaic(arw, srgb || balance ? arw.whiteBalance : null, srgb ? matrix : null);
         long converted = System.nanoTime();
-        writePng(args[1], rgb, arw.cropWidth, arw.cropHeight, linear ? 4 : 1, !linear);
+
+        int top = arw.whiteLevel - arw.blackLevel;
+        int scale = srgb ? 1 : 4;
+        java.util.Map<String, String> text = new java.util.LinkedHashMap<>();
+        text.put("Source", arw.model);
+        text.put("Software", "ArwDemosaic (DeltaEncoder)");
+        text.put("Description", srgb ? "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied"
+                : "Camera RGB, linear, demosaiced; black level subtracted"
+                  + (balance ? ", camera white balance applied" : ", no white balance applied")
+                  + "; PNG value = camera value x " + scale);
+        text.put("PNG value per camera value", Integer.toString(scale));
+        text.put("White balance applied", srgb || balance ? "yes" : "no");
+        text.put("Raw black level", Integer.toString(arw.blackLevel));
+        text.put("Raw white level", Integer.toString(arw.whiteLevel));
+        if (arw.whiteBalance != null)
+            text.put("Camera white balance", String.format(java.util.Locale.ROOT, "%.6f %.6f %.6f",
+                    arw.whiteBalance[0], arw.whiteBalance[1], arw.whiteBalance[2]));
+        int[] cameraFromXyz = cameraFromXyz(arw.model);
+        if (cameraFromXyz != null)
+        {
+            StringBuilder m = new StringBuilder();
+            for (int v : cameraFromXyz)
+                m.append(m.length() > 0 ? " " : "").append(v);
+            text.put("Camera from XYZ (D65) x 10000", m.toString());
+            StringBuilder t = new StringBuilder();
+            for (double[] row : matrix)
+                for (double v : row)
+                    t.append(t.length() > 0 ? " " : "").append(String.format(java.util.Locale.ROOT, "%.6f", v));
+            text.put("Linear sRGB from white-balanced camera RGB", t.toString());
+        }
+        byte[] profile = null;
+        if (!srgb && matrix != null)
+            profile = iccProfile(matrix, balance ? null : arw.whiteBalance, top * scale,
+                    arw.model + " camera RGB, linear" + (balance ? ", white-balanced" : ""));
+        writePng(args[1], rgb, arw.cropWidth, arw.cropHeight, scale, srgb, profile, text);
         long written = System.nanoTime();
-        System.out.printf("%s: %d x %d, %s, white balance %s; read %.2f s, demosaic %.2f s, png %.2f s%n",
-                args[1], arw.cropWidth, arw.cropHeight, linear ? "camera colours, linear" : "sRGB",
-                balance && arw.whiteBalance != null
-                        ? String.format("red %.4f blue %.4f", arw.whiteBalance[0], arw.whiteBalance[2]) : "none",
+        System.out.printf("%s: %d x %d, %s; read %.2f s, demosaic %.2f s, png %.2f s%n",
+                args[1], arw.cropWidth, arw.cropHeight,
+                srgb ? "sRGB" : balance ? "camera colours, linear, white-balanced" : "camera colours, linear",
                 (read - start) / 1e9, (converted - read) / 1e9, (written - converted) / 1e9);
     }
 }

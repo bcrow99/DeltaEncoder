@@ -43,6 +43,13 @@ import javax.swing.*;
 // says so, the delta type in the header: Avg, each pixel predicted from
 // (left + above) / 2. Then blue, green and red are rebuilt, resized back and
 // packed. See GenericWriter.encode for the layout.
+//
+// A deep image's file (GenericWriter: a 16-bit PNG with more than 8 bits a
+// value) starts with DeepImage's prefix: the depth and the PNG's
+// description. Its values are rebuilt at that precision and shown as
+// DeepImage.displayPixels makes them. With an output file named, the decoded
+// image is written there: a deep image as a 16-bit PNG with its description
+// (profile, gamma, text entries), an 8-bit one as an ordinary PNG.
 /**
  * Reads GenericWriter's files (see the comment above).
  */
@@ -96,6 +103,14 @@ public class GenericReader
 	 */
 	BufferedImage decoded_image = null;
 	/**
+	 * A deep image's description (from the file's prefix), or null.
+	 */
+	DeepImage deep;
+	/**
+	 * A deep image's values as last decoded: red, green, blue.
+	 */
+	int[][] deep_values;
+	/**
 	 * The window.
 	 */
 	ViewerSupport view;
@@ -108,8 +123,8 @@ public class GenericReader
 	public static void main(String[] args)
 	{
 		ViewerSupport.applyHiDpiFontScaleIfNeeded();
-		if(args.length != 1) { System.out.println("Usage: java GenericReader <filename>"); System.exit(0); }
-		new GenericReader(args[0]);
+		if(args.length < 1 || args.length > 2) { System.out.println("Usage: java GenericReader <filename> [<output png>]"); System.exit(0); }
+		new GenericReader(args[0], (args.length > 1) ? args[1] : null);
 	}
 
 	/**
@@ -121,13 +136,26 @@ public class GenericReader
 	 */
 	public GenericReader(String filename)
 	{
+		this(filename, null);
+	}
+
+	/**
+	 * Reads a file's header, opens its window, then reads and decodes the
+	 * file (twice, printing both times), and writes the decoded image to
+	 * output if it's given.
+	 *
+	 * @param filename the file
+	 * @param output   the PNG to write, or null
+	 */
+	public GenericReader(String filename, String output)
+	{
 		try
 		{
 			try(DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(filename))))
 			{
 				readHeader(in, filename);
 			}
-			System.out.println("Image:        " + xdim + " x " + ydim);
+			System.out.println("Image:        " + xdim + " x " + ydim + ((deep != null) ? ", " + deep.depth + " bits" : ""));
 			System.out.println("Deltas:       " + GenericWriter.DELTA_NAMES[delta_type]);
 			System.out.println("Entropy:      " + GenericWriter.ENTROPY_NAMES[entropy_type]);
 			if(bands > 1) System.out.println(SimpleWriter.describeBands(bands, DeltaMapper.getQuantizedSize(xdim, ydim, pixel_quant)[1]));
@@ -154,6 +182,12 @@ public class GenericReader
 			long second = System.nanoTime() - start, both = System.nanoTime() - all;
 			int[] p = decoded_image.getRGB(0, 0, xdim, ydim, null, 0, xdim), q = again.getRGB(0, 0, xdim, ydim, null, 0, xdim);
 			if(!java.util.Arrays.equals(p, q)) System.out.println("WARNING: the second decoding differs from the first.");
+			if(output != null)
+			{
+				if(deep != null) deep.writePng(output, deep_values[0], deep_values[1], deep_values[2], xdim, ydim);
+				else javax.imageio.ImageIO.write(decoded_image, "png", new File(output));
+				System.out.println("Wrote " + output + ((deep != null) ? " (16-bit PNG, " + deep.depth + " bits a value)" : ""));
+			}
 			System.out.println("Image rebuilt (" + xdim + " x " + ydim + "); the file read in " + ViewerSupport.formatDuration(first_read) + ", then "
 				+ ViewerSupport.formatDuration(read_time) + ((entropy_type == GenericWriter.ENTROPY_MIXED) ? ", while decoding." : "."));
 			ViewerSupport.printRunTimes("GenericReader " + GenericWriter.DELTA_NAMES[delta_type] + " " + GenericWriter.ENTROPY_NAMES[entropy_type], first, second, both);
@@ -178,7 +212,15 @@ public class GenericReader
 	 */
 	private void readHeader(DataInputStream in, String filename) throws IOException
 	{
-		int id = in.readUnsignedByte(), version = in.readUnsignedByte(), ls_version, type_version;
+		int id = in.readUnsignedByte();
+		// A deep image's prefix first (DeepImage), then the usual header.
+		deep = null;
+		if(id == DeepImage.PREFIX_ID)
+		{
+			deep = DeepImage.readPrefix(in, 0, 0, filename);
+			id = in.readUnsignedByte();
+		}
+		int version = in.readUnsignedByte(), ls_version, type_version;
 		if(id == GenericWriter.SIMPLE_ID)
 		{
 			entropy_type = GenericWriter.ENTROPY_MIXED;
@@ -295,6 +337,13 @@ public class GenericReader
 		for(int i = 0; i < 3; i++) if(GenericWriter.CHANNELS[i] > 2) for(int k = 0; k < channel[i].length; k++) channel[i][k] += min[i];
 		int[][] bgr = DeltaMapper.getBlueGreenRed(GenericWriter.SET_ID, channel[0], channel[1], channel[2]);
 		if(pixel_quant != 0) ViewerSupport.parallel(3, c -> bgr[c] = ResizeMapper.resize2(bgr[c], w, xdim, ydim));
+		if(deep != null)
+		{
+			// A deep image: its values at their precision, the preview made from them.
+			if(pixel_shift != 0) ViewerSupport.parallel(3, c -> bgr[c] = DeltaMapper.shift(bgr[c], pixel_shift));
+			deep_values = bgr;
+			return ViewerSupport.makeImage(deep.displayPixels(bgr[0], bgr[1], bgr[2]), xdim, ydim);
+		}
 		return ViewerSupport.makeImage(bgr[0], bgr[1], bgr[2], xdim, ydim, pixel_shift);
 	}
 

@@ -29,6 +29,16 @@ import javax.swing.*;
 // is the same, to the bit, as NativeWriter's and DeltaEncoder3's
 // generic_writer.py's.
 //
+// Deep images: a 16-bit PNG whose values have more than 8 bits (such as
+// ArwDemosaic's camera colours, 14 bits) is coded at its own precision
+// (DeepImage): Color Resolution then drops up to depth - 1 bits, Smoothing
+// is off (it's built for 8-bit values), and the preview shows the values as
+// DeepImage.displayPixels makes them (camera colours with their white
+// balance, colour matrix and sRGB curve). The file starts with DeepImage's
+// prefix (DeepImage.PREFIX_ID, the depth and the PNG's description: profile,
+// gamma, text entries), then is the usual format; 8-bit images' files are
+// unchanged.
+//
 // The Delta menu chooses the deltas:
 //   LS:  every interior pixel predicted by the least-squares fit from the rows
 //        above (DeltaMapper.RowFit, the wide clamp: the window is the RADIUS
@@ -239,6 +249,14 @@ public class GenericWriter
 	 * Blue, green and red of the original.
 	 */
 	int[][]       source;
+	/**
+	 * A deep image's description and values (null for an 8-bit image).
+	 */
+	DeepImage     deep;
+	/**
+	 * The bits of each value: 8, or a deep image's depth.
+	 */
+	int           depth = 8;
 
 	// ---- Parameters ---------------------------------------------------------
 	/**
@@ -368,10 +386,25 @@ public class GenericWriter
 	{
 		filename    = _filename;
 		output_file = _output_file;
+		int[] pixel;
 		try
 		{
 			file_length    = new File(filename).length();
-			original_image = ViewerSupport.readImage(filename);
+			if(DeepImage.isDeepPng(filename))
+			{
+				// A deep image: its values at their precision, the preview made from them.
+				deep = DeepImage.read(filename);
+				if(deep.depth > 8)
+				{
+					depth = deep.depth;
+					source = deep.rgb;
+				}
+				else deep = null;   // 16-bit, but only 8 bits used: an ordinary image
+			}
+			if(deep == null) original_image = ViewerSupport.readImage(filename);
+			else if(deep.width < DeltaMapper.MIN_DIM || deep.height < DeltaMapper.MIN_DIM || deep.width > ViewerSupport.MAX_DIM || deep.height > ViewerSupport.MAX_DIM)
+				throw new IOException(filename + " is " + deep.width + " x " + deep.height + "; images must be " + DeltaMapper.MIN_DIM
+				                      + " to " + ViewerSupport.MAX_DIM + " pixels on a side.");
 		}
 		catch(IOException e)
 		{
@@ -379,15 +412,24 @@ public class GenericWriter
 			ViewerSupport.exitIfNoWindows();
 			return;
 		}
-		image_xdim = original_image.getWidth();
-		image_ydim = original_image.getHeight();
-		System.out.println(String.format("Loaded %s, %d x %d (%,d pixels)", filename, image_xdim, image_ydim, (long) image_xdim * image_ydim));
+		image_xdim = (deep != null) ? deep.width  : original_image.getWidth();
+		image_ydim = (deep != null) ? deep.height : original_image.getHeight();
+		System.out.println(String.format("Loaded %s, %d x %d (%,d pixels)%s", filename, image_xdim, image_ydim, (long) image_xdim * image_ydim,
+		                                 (deep != null) ? ", " + depth + " bits" : ""));
 
-		int[] pixel = original_image.getRGB(0, 0, image_xdim, image_ydim, null, 0, image_xdim);
-		source = new int[3][pixel.length];
-		for(int i = 0; i < pixel.length; i++)
+		if(deep != null)
 		{
-			source[0][i] = (pixel[i] >> 16) & 0xff; source[1][i] = (pixel[i] >> 8) & 0xff; source[2][i] = pixel[i] & 0xff;
+			pixel = deep.displayPixels(source[0], source[1], source[2]);
+			original_image = ViewerSupport.makeImage(pixel, image_xdim, image_ydim);
+		}
+		else
+		{
+			pixel = original_image.getRGB(0, 0, image_xdim, image_ydim, null, 0, image_xdim);
+			source = new int[3][pixel.length];
+			for(int i = 0; i < pixel.length; i++)
+			{
+				source[0][i] = (pixel[i] >> 16) & 0xff; source[1][i] = (pixel[i] >> 8) & 0xff; source[2][i] = pixel[i] & 0xff;
+			}
 		}
 		working_image = new BufferedImage(image_xdim, image_ydim, BufferedImage.TYPE_INT_RGB);
 		ViewerSupport.setPixels(working_image, pixel);
@@ -412,7 +454,8 @@ public class GenericWriter
 		JMenu quant_menu = new JMenu("Quantization");
 		JSlider[] ss = new JSlider[1];
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Resolution", 0, 10, pixel_quant, v -> { pixel_quant = v; apply(); }, ss)); pquant_slider = ss[0];
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Color Resolution", 0, 7, pixel_shift, v -> { pixel_shift = v; apply(); }, ss)); pshift_slider = ss[0];
+		if(pixel_shift > depth - 1) pixel_shift = depth - 1;
+		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Color Resolution", 0, depth - 1, pixel_shift, v -> { pixel_shift = v; apply(); }, ss)); pshift_slider = ss[0];
 		// Smoothing (a submenu): the image smoothed before it's quantized
 		// (SmoothMapper): G, G-R and G-B, each opening its two sliders, the
 		// bilateral level and the anisotropic (0: not used).
@@ -425,6 +468,12 @@ public class GenericWriter
 			smooth_menu.add(ViewerSupport.makeSlidersDialog(frame, SmoothMapper.CHANNEL_NAMES[c], SmoothMapper.FILTER_NAMES, 0, SmoothMapper.MAX_LEVEL,
 			                                                new int[] {smooth_bilateral[c], smooth_anisotropic[c]}, on, two));
 			smooth_slider[2 * c] = two[0]; smooth_slider[2 * c + 1] = two[1];
+		}
+		if(deep != null)
+		{
+			// SmoothMapper is built for 8-bit values.
+			smooth_menu.setEnabled(false);
+			smooth_menu.setToolTipText("Smoothing works on 8-bit images only");
 		}
 		quant_menu.add(smooth_menu);
 		// Error Correction (below a separator) is not a quantizing step: it blends
@@ -511,7 +560,7 @@ public class GenericWriter
 	int[][] smoothedSource()
 	{
 		int[] with = {smooth_bilateral[0], smooth_bilateral[1], smooth_bilateral[2], smooth_anisotropic[0], smooth_anisotropic[1], smooth_anisotropic[2]};
-		if(Arrays.equals(with, new int[6])) return source;
+		if(Arrays.equals(with, new int[6]) || deep != null) return source;
 		if(smoothed != null && Arrays.equals(with, smoothed_with)) return smoothed;
 		smoothed      = SmoothMapper.smooth(source, image_xdim, image_ydim, smooth_bilateral, smooth_anisotropic, Runtime.getRuntime().availableProcessors());
 		smoothed_with = with;
@@ -534,7 +583,7 @@ public class GenericWriter
 		{
 			int[] ch = src[i];
 			if(quant != 0) ch = ResizeMapper.resize2(ch, image_xdim, size[0], size[1]);
-			q[i] = DeltaMapper.quantizeChannel(ch, shift);
+			q[i] = (deep == null) ? DeltaMapper.quantizeChannel(ch, shift) : DeltaMapper.quantizeChannel(ch, shift, (1 << depth) - 1);
 		});
 		return q;
 	}
@@ -577,13 +626,25 @@ public class GenericWriter
 			if(pixel_shift != 0) bgr[c] = DeltaMapper.shift(bgr[c], pixel_shift);
 		});
 
-		int[] rgb = new int[image_xdim * image_ydim];
+		int[] rgb;
 		double f = correction / 10.0;
-		for(int i = 0; i < rgb.length; i++)
+		if(deep != null)
 		{
-			int b = bgr[0][i], g = bgr[1][i], r = bgr[2][i];
-			if(correction != 0) { b += (int)((source[0][i] - b) * f); g += (int)((source[1][i] - g) * f); r += (int)((source[2][i] - r) * f); }
-			rgb[i] = (b << 16) + (g << 8) + r;
+			// A deep image's preview: corrected at its precision, then shown as DeepImage makes it.
+			if(correction != 0)
+				for(int c = 0; c < 3; c++)
+					for(int i = 0; i < bgr[c].length; i++) bgr[c][i] += (int)((source[c][i] - bgr[c][i]) * f);
+			rgb = deep.displayPixels(bgr[0], bgr[1], bgr[2]);
+		}
+		else
+		{
+			rgb = new int[image_xdim * image_ydim];
+			for(int i = 0; i < rgb.length; i++)
+			{
+				int b = bgr[0][i], g = bgr[1][i], r = bgr[2][i];
+				if(correction != 0) { b += (int)((source[0][i] - b) * f); g += (int)((source[1][i] - g) * f); r += (int)((source[2][i] - r) * f); }
+				rgb[i] = (b << 16) + (g << 8) + r;
+			}
 		}
 		ViewerSupport.setPixels(working_image, rgb);
 		view.setImage(working_image);
@@ -630,6 +691,7 @@ public class GenericWriter
 				{
 					ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 					long start = System.nanoTime();
+					if(deep != null) deep.writePrefix(new DataOutputStream(bytes));   // ahead of the usual format
 					check[pass] = encode(new DataOutputStream(bytes), value_list, channel_min, delta_xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, bandsUsed(), delta_type, entropy_type, decode_check);
 					took[pass] = System.nanoTime() - start - check[pass];
 					got[pass] = bytes.toByteArray();
@@ -646,7 +708,9 @@ public class GenericWriter
 				e.printStackTrace();
 				return;
 			}
-			int n = bandsUsed(), raw = image_xdim * image_ydim * 3, rows = value_list[0].length / delta_xdim;
+			// (Raw: a byte a value, or two for a deep image.)
+			long raw = (long) image_xdim * image_ydim * 3 * ((deep != null) ? 2 : 1);
+			int n = bandsUsed(), rows = value_list[0].length / delta_xdim;
 			if(n > 1) System.out.println(String.format("Saved %s: %,d bytes (%s)", file.getName(), file.length(), SimpleWriter.describeBands(n, rows)));
 			else      System.out.println(String.format("Saved %s: %,d bytes", file.getName(), file.length()));
 			System.out.println(String.format("Coded %d x %d (%,d pixels), %s deltas, %s", delta_xdim, rows, (long) delta_xdim * rows, DELTA_NAMES[delta_type], ENTROPY_NAMES[entropy_type]));

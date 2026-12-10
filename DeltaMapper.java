@@ -219,11 +219,26 @@ public class DeltaMapper
 	 */
 	public static int[] quantizeChannel(int[] channel, int pixel_shift)
 	{
+		return quantizeChannel(channel, pixel_shift, 255);
+	}
+
+	/**
+	 * quantizeChannel for values up to max (2^depth - 1 for a deep image):
+	 * each value rounded to its top bits (half added, capped at max, then
+	 * shifted down).
+	 *
+	 * @param channel     the channel
+	 * @param pixel_shift the bits dropped
+	 * @param max         the largest value
+	 * @return the quantized channel
+	 */
+	public static int[] quantizeChannel(int[] channel, int pixel_shift, int max)
+	{
 		if(pixel_shift == 0) return channel.clone();
 		int half = 1 << (pixel_shift - 1);
 		int[] rounded = new int[channel.length];
 		for(int k = 0; k < channel.length; k++)
-			rounded[k] = Math.min(channel[k] + half, 255);
+			rounded[k] = Math.min(channel[k] + half, max);
 		return shift(rounded, -pixel_shift);
 	}
 
