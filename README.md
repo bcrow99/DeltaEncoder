@@ -84,3 +84,14 @@ HuffmanWriter's and GenericWriter's Huffman files (Huffman formats 3 and 4)
 don't use Deflate either: their code lengths are coded the same compact way.
 HuffmanReader, GenericReader and NativeReader still read the earlier versions
 (1 and 2), whose code lengths were Deflated.
+
+## Reading raw camera files
+
+ArwReader reads the raw sensor values from a Sony ARW file in Java alone (no
+LibRaw): one array of shorts with a value for every pixel well, row by row,
+as the camera recorded them (14-bit, black level included), and `colorAt(x, y)`
+gives the colour of the filter over each well (RED, GREEN or BLUE). It also
+gives the black and white levels and the camera's crop. It reads the A7 IV's
+Lossless Comp (L) files (tiled lossless JPEG), and its values match LibRaw's
+exactly. `java ArwReader file.ARW [out.raw]` prints what it read, and with
+out.raw writes the values as little-endian 16-bit words.
