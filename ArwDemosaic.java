@@ -667,53 +667,36 @@ public class ArwDemosaic
         out.writeInt((int) crc.getValue());
     }
 
+    /** What {@link #convert} writes: the camera's colours as they are. */
+    public static final int CAMERA = 0;
+    /** What {@link #convert} writes: the camera's colours, white-balanced. */
+    public static final int WHITE_BALANCED = 1;
+    /** What {@link #convert} writes: standard sRGB. */
+    public static final int SRGB = 2;
+    /** Names for CAMERA, WHITE_BALANCED and SRGB. */
+    public static final String[] OUTPUT_NAMES = {
+        "Camera colours, linear (nothing applied)", "Camera colours, linear, white-balanced", "sRGB (white balance, colour matrix, sRGB curve)"};
+
     /**
-     * java ArwDemosaic file.ARW out.png [--white-balance | --srgb]: demosaics
-     * an ARW into a 16-bit PNG. By default the camera's own linear colours,
-     * with only the black level taken off (values times 4), plus an ICC
-     * profile and text entries saying how to show them; --white-balance also
-     * applies the camera's white balance; --srgb gives standard sRGB (white
-     * balance, colour matrix and sRGB curve).
+     * Demosaics an ARW (already read) into a 16-bit PNG, with an ICC profile
+     * and text entries saying what its values are.
      *
-     * @param args the ARW file, the PNG to write, and an option
-     * @throws IOException if a file can't be read or written
+     * @param arw    the raw values, as read
+     * @param path   the PNG to write
+     * @param output CAMERA, WHITE_BALANCED or SRGB
+     * @return what was written, in words
+     * @throws IOException if the PNG can't be written, or the file lacks what the output needs
+     *                     (a colour matrix for SRGB, a white balance for SRGB and WHITE_BALANCED)
      */
-    public static void main(String[] args) throws IOException
+    public static String convert(ArwReader arw, String path, int output) throws IOException
     {
-        if (args.length < 2)
-        {
-            System.out.println("Usage: java ArwDemosaic file.ARW out.png [--white-balance | --srgb]");
-            return;
-        }
-        boolean balance = false, srgb = false;
-        for (int i = 2; i < args.length; i++)
-        {
-            if (args[i].equals("--white-balance"))
-                balance = true;
-            else if (args[i].equals("--srgb"))
-                srgb = true;
-            else
-            {
-                System.out.println("Unknown option " + args[i]);
-                return;
-            }
-        }
-        long start = System.nanoTime();
-        ArwReader arw = ArwReader.read(args[0]);
+        boolean srgb = output == SRGB, balance = output == WHITE_BALANCED;
         double[][] matrix = srgbFromCamera(arw.model);
         if (srgb && matrix == null)
-        {
-            System.out.println(args[0] + ": no colour matrix for " + arw.model + "; leave out --srgb for the camera's own colours");
-            return;
-        }
+            throw new IOException("no colour matrix for " + arw.model + "; the camera's own colours can still be written");
         if ((srgb || balance) && arw.whiteBalance == null)
-        {
-            System.out.println(args[0] + ": the file has no white balance to apply");
-            return;
-        }
-        long read = System.nanoTime();
+            throw new IOException("the file has no white balance to apply");
         short[][] rgb = demosaic(arw, srgb || balance ? arw.whiteBalance : null, srgb ? matrix : null);
-        long converted = System.nanoTime();
 
         int top = arw.whiteLevel - arw.blackLevel;
         int scale = srgb ? 1 : 4;
@@ -748,11 +731,54 @@ public class ArwDemosaic
         if (!srgb && matrix != null)
             profile = iccProfile(matrix, balance ? null : arw.whiteBalance, top * scale,
                     arw.model + " camera RGB, linear" + (balance ? ", white-balanced" : ""));
-        writePng(args[1], rgb, arw.cropWidth, arw.cropHeight, scale, srgb, profile, text);
-        long written = System.nanoTime();
-        System.out.printf("%s: %d x %d, %s; read %.2f s, demosaic %.2f s, png %.2f s%n",
-                args[1], arw.cropWidth, arw.cropHeight,
-                srgb ? "sRGB" : balance ? "camera colours, linear, white-balanced" : "camera colours, linear",
-                (read - start) / 1e9, (converted - read) / 1e9, (written - converted) / 1e9);
+        writePng(path, rgb, arw.cropWidth, arw.cropHeight, scale, srgb, profile, text);
+        return String.format("%s: %d x %d, %s", path, arw.cropWidth, arw.cropHeight,
+                srgb ? "sRGB" : balance ? "camera colours, linear, white-balanced" : "camera colours, linear");
+    }
+
+    /**
+     * java ArwDemosaic file.ARW out.png [--white-balance | --srgb]: demosaics
+     * an ARW into a 16-bit PNG. By default the camera's own linear colours,
+     * with only the black level taken off (values times 4), plus an ICC
+     * profile and text entries saying how to show them; --white-balance also
+     * applies the camera's white balance; --srgb gives standard sRGB (white
+     * balance, colour matrix and sRGB curve). ArwDemosaicer does the same in
+     * a window.
+     *
+     * @param args the ARW file, the PNG to write, and an option
+     * @throws IOException if a file can't be read or written
+     */
+    public static void main(String[] args) throws IOException
+    {
+        if (args.length < 2)
+        {
+            System.out.println("Usage: java ArwDemosaic file.ARW out.png [--white-balance | --srgb]");
+            return;
+        }
+        int output = CAMERA;
+        for (int i = 2; i < args.length; i++)
+        {
+            if (args[i].equals("--white-balance"))
+                output = WHITE_BALANCED;
+            else if (args[i].equals("--srgb"))
+                output = SRGB;
+            else
+            {
+                System.out.println("Unknown option " + args[i]);
+                return;
+            }
+        }
+        long start = System.nanoTime();
+        ArwReader arw = ArwReader.read(args[0]);
+        long read = System.nanoTime();
+        try
+        {
+            String done = convert(arw, args[1], output);
+            System.out.printf("%s; read %.2f s, demosaic and png %.2f s%n", done, (read - start) / 1e9, (System.nanoTime() - read) / 1e9);
+        }
+        catch (IOException e)
+        {
+            System.out.println(args[0] + ": " + e.getMessage());
+        }
     }
 }

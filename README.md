@@ -126,4 +126,6 @@ the white balance to the values; --srgb gives standard sRGB in 16 bits (white
 balance, colour matrix and sRGB curve; within 0.01% of LibRaw's levels). The
 colour matrix is in a table by camera model (the A7 IV's for now).
 `java ArwDemosaic file.ARW out.png [--white-balance | --srgb]` writes a
-16-bit-per-channel PNG (linear values times 4).
+16-bit-per-channel PNG (linear values times 4). ArwDemosaicer does the same
+in a window: File > Open... chooses an ARW and shows it; File > Save... asks
+which of the three outputs to write, and where.
