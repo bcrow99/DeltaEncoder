@@ -14,7 +14,8 @@ import java.util.stream.IntStream;
  * sensor, row by row, exactly as the camera recorded them: 14-bit numbers
  * (0 to 16383) that still include the black level (512 on the A7 IV). Each
  * well sits under one colour filter of the Bayer mosaic; {@link #colorAt}
- * says which.
+ * says which. The camera's white balance for the shot comes with them.
+ * ArwDemosaic turns them into red, green and blue images.
  * <p>
  * Handles the ARW the A7 IV writes with RAW File Type "Lossless Comp (L)":
  * the mosaic in 512 x 512 tiles, each tile a lossless JPEG (ITU T.81,
@@ -51,11 +52,20 @@ public class ArwReader
     public final int whiteLevel;
     /** The camera's own crop of the image (what JPEGs and converters show). */
     public final int cropLeft, cropTop, cropWidth, cropHeight;
+    /**
+     * The camera's white balance for the shot: what to multiply the red,
+     * green and blue values by (after taking off the black level), green 1.
+     * Null if the file doesn't say.
+     */
+    public final double[] whiteBalance;
+    /** The camera model the file names (such as ILCE-7M4), or "" if it doesn't. */
+    public final String model;
 
     // The 2 x 2 colour pattern: pattern[(y & 1) * 2 + (x & 1)].
     private final CfaColor[] pattern;
 
-    private ArwReader(int width, int height, short[] data, int blackLevel, int whiteLevel, int[] crop, CfaColor[] pattern)
+    private ArwReader(int width, int height, short[] data, int blackLevel, int whiteLevel, int[] crop,
+                      CfaColor[] pattern, double[] whiteBalance, String model)
     {
         this.width = width;
         this.height = height;
@@ -67,6 +77,8 @@ public class ArwReader
         this.cropWidth = crop[2];
         this.cropHeight = crop[3];
         this.pattern = pattern;
+        this.whiteBalance = whiteBalance;
+        this.model = model;
     }
 
     /**
@@ -102,7 +114,8 @@ public class ArwReader
      */
     public static ArwReader read(String path) throws IOException
     {
-        ByteBuffer file = ByteBuffer.wrap(Files.readAllBytes(Paths.get(path)));
+        byte[] bytes = Files.readAllBytes(Paths.get(path));
+        ByteBuffer file = ByteBuffer.wrap(bytes);
         if (file.get(0) == 'I' && file.get(1) == 'I')
             file.order(ByteOrder.LITTLE_ENDIAN);
         else if (file.get(0) == 'M' && file.get(1) == 'M')
@@ -157,12 +170,77 @@ public class ArwReader
             int top = (t / tilesAcross) * tileHeight;
             if (left >= width || top >= height)
                 return;   // a tile of padding only
-            ByteBuffer jpeg = file.duplicate().order(ByteOrder.BIG_ENDIAN);
-            jpeg.position(tileOffsets[t]);
-            jpeg.limit(tileOffsets[t] + tileSizes[t]);
-            decodeTile(jpeg.slice(), data, width, height, left, top, tileWidth, tileHeight);
+            decodeTile(bytes, tileOffsets[t], tileOffsets[t] + tileSizes[t], data, width, height,
+                       left, top, tileWidth, tileHeight);
         });
-        return new ArwReader(width, height, data, blackLevel, whiteLevel, crop, pattern);
+        return new ArwReader(width, height, data, blackLevel, whiteLevel, crop, pattern, whiteBalance(file),
+                new Ifd(file, file.getInt(4)).text(272));
+    }
+
+    // ------------------------------------------------------- white balance
+
+    /**
+     * The camera's white balance (red, green, blue multipliers, green 1), from
+     * Sony's private SR2 directory, which is encrypted; null if it isn't there.
+     */
+    private static double[] whiteBalance(ByteBuffer file)
+    {
+        Ifd ifd0 = new Ifd(file, file.getInt(4));
+        int sr2Private = ifd0.number(0xc634);   // DNGPrivateData: where the SR2Private directory is
+        if (sr2Private <= 0 || sr2Private >= file.capacity())
+            return null;
+        Ifd sr2 = new Ifd(file, sr2Private);
+        int offset = sr2.number(0x7200);
+        int length = sr2.number(0x7201);
+        int key = sr2.number(0x7221);
+        if (offset <= 0 || length <= 0 || offset + length > file.capacity())
+            return null;
+
+        // Decrypt a copy of the SR2 directory (its offsets are the file's, so it's read with that base).
+        byte[] block = new byte[length];
+        System.arraycopy(file.array(), offset, block, 0, length);
+        ByteBuffer copy = ByteBuffer.wrap(block).order(file.order());
+        int[] pad = new int[128];
+        for (int p = 0; p < 4; p++)
+            pad[p] = key = key * 48828125 + 1;
+        pad[3] = pad[3] << 1 | (pad[0] ^ pad[2]) >>> 31;
+        for (int p = 4; p < 127; p++)
+            pad[p] = (pad[p - 4] ^ pad[p - 2]) << 1 | (pad[p - 3] ^ pad[p - 1]) >>> 31;
+        for (int i = 0, p = 127; i < length / 4; i++)
+        {
+            p++;
+            pad[(p - 1) & 127] = pad[p & 127] ^ pad[(p + 64) & 127];
+            int at = 4 * i;
+            int word = (copy.get(at) & 0xff) << 24 | (copy.get(at + 1) & 0xff) << 16
+                     | (copy.get(at + 2) & 0xff) << 8 | (copy.get(at + 3) & 0xff);
+            word ^= pad[(p - 1) & 127];
+            copy.put(at, (byte) (word >>> 24));
+            copy.put(at + 1, (byte) (word >>> 16));
+            copy.put(at + 2, (byte) (word >>> 8));
+            copy.put(at + 3, (byte) word);
+        }
+
+        Ifd sr2Sub = new Ifd(copy, 0, offset);
+        int[] rggb = sr2Sub.values(0x7313);   // WB_RGGBLevels
+        int red, green, blue;
+        if (rggb != null && rggb.length == 4)
+        {
+            red = rggb[0];
+            green = rggb[1];
+            blue = rggb[3];
+        }
+        else
+        {
+            int[] grbg = sr2Sub.values(0x7303);   // WB_GRBGLevels, on older cameras
+            if (grbg == null || grbg.length != 4)
+                return null;
+            green = grbg[0];
+            red = grbg[1];
+            blue = grbg[2];
+        }
+        if (red <= 0 || green <= 0 || blue <= 0)
+            return null;
+        return new double[] {(double) red / green, 1.0, (double) blue / green};
     }
 
     // ------------------------------------------------------------------ TIFF
@@ -172,11 +250,18 @@ public class ArwReader
     {
         private final ByteBuffer file;
         private final int offset, count;
+        private final int base;   // where the buffer starts in the file (offsets in entries are the file's)
 
         Ifd(ByteBuffer file, int offset)
         {
+            this(file, offset, 0);
+        }
+
+        Ifd(ByteBuffer file, int offset, int base)
+        {
             this.file = file;
             this.offset = offset;
+            this.base = base;
             this.count = file.getShort(offset) & 0xffff;
         }
 
@@ -190,8 +275,8 @@ public class ArwReader
                     continue;
                 int type = file.getShort(entry + 2) & 0xffff;
                 int n = file.getInt(entry + 4);
-                int size = type == 3 ? 2 : type == 4 || type == 13 ? 4 : 1;
-                int at = size * n <= 4 ? entry + 8 : file.getInt(entry + 8);
+                int size = type == 3 || type == 8 ? 2 : type == 4 || type == 9 || type == 13 ? 4 : 1;
+                int at = size * n <= 4 ? entry + 8 : file.getInt(entry + 8) - base;
                 int[] out = new int[n];
                 for (int k = 0; k < n; k++)
                     out[k] = size == 2 ? file.getShort(at + 2 * k) & 0xffff
@@ -200,6 +285,37 @@ public class ArwReader
                 return out;
             }
             return null;
+        }
+
+        /**
+         * A tag that holds one 32-bit number, whether written as a LONG or as
+         * four bytes (as Sony writes some), or 0 if it's absent.
+         */
+        int number(int tag)
+        {
+            int[] v = values(tag);
+            if (v == null || v.length == 0)
+                return 0;
+            if (v.length != 4)
+                return v[0];
+            return file.order() == ByteOrder.LITTLE_ENDIAN
+                    ? v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24
+                    : v[0] << 24 | v[1] << 16 | v[2] << 8 | v[3];
+        }
+
+        /** A text tag (ASCII), without its ending zero, or "" if it's absent. */
+        String text(int tag)
+        {
+            int[] v = values(tag);
+            StringBuilder out = new StringBuilder();
+            if (v != null)
+                for (int c : v)
+                {
+                    if (c == 0)
+                        break;
+                    out.append((char) c);
+                }
+            return out.toString().trim();
         }
 
         /** The first value of a tag, or a default if it's absent. */
@@ -246,9 +362,10 @@ public class ArwReader
      * (0, 0), (1, 0), (0, 1) and (1, 1) of a 2 x 2 block. Writes the wells
      * that fall inside the sensor area.
      */
-    private static void decodeTile(ByteBuffer jpeg, short[] data, int width, int height,
+    private static void decodeTile(byte[] file, int start, int end, short[] data, int width, int height,
                                    int left, int top, int tileWidth, int tileHeight)
     {
+        ByteBuffer jpeg = ByteBuffer.wrap(file, start, end - start).slice();   // big-endian, for the markers
         int precision = 0, lines = 0, samples = 0, components = 0, predictor = 0, transform = 0;
         int[][] tables = new int[4][];
         int[] componentTable = new int[4];
@@ -311,41 +428,56 @@ public class ArwReader
             throw new IllegalStateException("tile layout not handled: " + components + " components, predictor "
                     + predictor + ", " + samples + " x " + lines);
 
-        BitReader bits = new BitReader(jpeg, at);
-        int[] previous = new int[samples * 4];   // the line above, for the first sample of each line
-        int[] current = new int[samples * 4];
+        BitReader bits = new BitReader(file, start + at, end);
+        int[] t0 = tables[componentTable[0]], t1 = tables[componentTable[1]];
+        int[] t2 = tables[componentTable[2]], t3 = tables[componentTable[3]];
+        // The first sample's four values on the line above (each line starts from them), and the
+        // initial value for the first line.
+        int start0 = 1 << (precision - transform - 1);
+        int above0 = start0, above1 = start0, above2 = start0, above3 = start0;
         for (int line = 0; line < lines; line++)
         {
+            // Component c of sample s is the well at (2s + (c & 1), 2 line + (c >> 1)) of the tile.
+            int y0 = top + 2 * line, y1 = y0 + 1;
+            int row0 = y0 < height ? y0 * width : -1;
+            int row1 = y1 < height ? y1 * width : -1;
+            // Predictor 1: each sample from the one to its left; a line's first from the one above.
+            int v0 = above0, v1 = above1, v2 = above2, v3 = above3;
             for (int s = 0; s < samples; s++)
             {
-                for (int c = 0; c < 4; c++)
+                v0 = (v0 + bits.difference(t0)) & 0xffff;
+                v1 = (v1 + bits.difference(t1)) & 0xffff;
+                v2 = (v2 + bits.difference(t2)) & 0xffff;
+                v3 = (v3 + bits.difference(t3)) & 0xffff;
+                if (s == 0)
                 {
-                    int prediction;
-                    if (s > 0)
-                        prediction = current[(s - 1) * 4 + c];   // predictor 1: the sample to the left
-                    else if (line > 0)
-                        prediction = previous[c];                // first in a line: the one above
-                    else
-                        prediction = 1 << (precision - transform - 1);
-                    current[s * 4 + c] = (prediction + difference(bits, tables[componentTable[c]])) & 0xffff;
+                    above0 = v0;
+                    above1 = v1;
+                    above2 = v2;
+                    above3 = v3;
+                }
+                int x = left + 2 * s;
+                if (x + 1 < width)
+                {
+                    if (row0 >= 0)
+                    {
+                        data[row0 + x] = (short) v0;
+                        data[row0 + x + 1] = (short) v1;
+                    }
+                    if (row1 >= 0)
+                    {
+                        data[row1 + x] = (short) v2;
+                        data[row1 + x + 1] = (short) v3;
+                    }
+                }
+                else if (x < width)
+                {
+                    if (row0 >= 0)
+                        data[row0 + x] = (short) v0;
+                    if (row1 >= 0)
+                        data[row1 + x] = (short) v2;
                 }
             }
-            // Component c of sample s is the well at (2s + (c & 1), 2 line + (c >> 1)) of the tile.
-            for (int c = 0; c < 4; c++)
-            {
-                int y = top + 2 * line + (c >> 1);
-                if (y >= height)
-                    continue;
-                for (int s = 0; s < samples; s++)
-                {
-                    int x = left + 2 * s + (c & 1);
-                    if (x < width)
-                        data[y * width + x] = (short) current[s * 4 + c];
-                }
-            }
-            int[] swap = previous;
-            previous = current;
-            current = swap;
         }
     }
 
@@ -372,45 +504,34 @@ public class ArwReader
         return lookup;
     }
 
-    /** The next difference: a Huffman-coded size, then that many bits, sign-extended. */
-    private static int difference(BitReader bits, int[] table)
-    {
-        int entry = table[bits.peek16()];
-        bits.skip(entry & 0xff);
-        int size = entry >> 8;
-        if (size == 0)
-            return 0;
-        if (size == 16)
-            return 32768;
-        int v = bits.read(size);
-        return v < 1 << (size - 1) ? v - (1 << size) + 1 : v;
-    }
-
     /** Reads a JPEG scan's bits, removing the 0x00 stuffed after each 0xff. */
     private static final class BitReader
     {
-        private final ByteBuffer jpeg;
+        private final byte[] file;
+        private final int end;
         private int at;
-        private long buffer;
-        private int count;
+        private long buffer;   // the next bits, from the top
+        private int count;     // how many of them are real
 
-        BitReader(ByteBuffer jpeg, int at)
+        BitReader(byte[] file, int at, int end)
         {
-            this.jpeg = jpeg;
+            this.file = file;
             this.at = at;
+            this.end = end;
         }
 
+        /** Tops the buffer up to at least 57 bits (zeros past the scan's end). */
         private void fill()
         {
             while (count <= 56)
             {
                 int b = 0;
-                if (at < jpeg.limit())
+                if (at < end)
                 {
-                    b = jpeg.get(at) & 0xff;
+                    b = file[at] & 0xff;
                     if (b == 0xff)
                     {
-                        int next = at + 1 < jpeg.limit() ? jpeg.get(at + 1) & 0xff : 0;
+                        int next = at + 1 < end ? file[at + 1] & 0xff : 0;
                         if (next == 0)
                             at += 2;   // stuffed zero
                         else
@@ -424,24 +545,24 @@ public class ArwReader
             }
         }
 
-        int peek16()
+        /** The next difference: a Huffman-coded size, then that many bits, sign-extended. */
+        int difference(int[] table)
         {
-            fill();
-            return (int) (buffer >>> 48) & 0xffff;
-        }
-
-        void skip(int n)
-        {
-            buffer <<= n;
-            count -= n;
-        }
-
-        int read(int n)
-        {
-            fill();
-            int v = (int) (buffer >>> (64 - n));
-            skip(n);
-            return v;
+            if (count < 32)   // a code (up to 16 bits) and its value (up to 15)
+                fill();
+            int entry = table[(int) (buffer >>> 48)];
+            int length = entry & 0xff;
+            buffer <<= length;
+            count -= length;
+            int size = entry >>> 8;
+            if (size == 0)
+                return 0;
+            if (size == 16)
+                return 32768;
+            int v = (int) (buffer >>> (64 - size));
+            buffer <<= size;
+            count -= size;
+            return v < 1 << (size - 1) ? v - (1 << size) + 1 : v;
         }
     }
 
@@ -469,6 +590,9 @@ public class ArwReader
                 arw.cropLeft, arw.cropTop, arw.cropWidth, arw.cropHeight, seconds);
         System.out.println("pattern: " + arw.colorAt(0, 0) + " " + arw.colorAt(1, 0) + " / "
                 + arw.colorAt(0, 1) + " " + arw.colorAt(1, 1));
+        System.out.println("model: " + arw.model);
+        if (arw.whiteBalance != null)
+            System.out.printf("white balance: red %.4f, green 1, blue %.4f%n", arw.whiteBalance[0], arw.whiteBalance[2]);
         if (args.length > 1)
         {
             ByteBuffer out = ByteBuffer.allocate(arw.data.length * 2).order(ByteOrder.LITTLE_ENDIAN);

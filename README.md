@@ -93,5 +93,19 @@ as the camera recorded them (14-bit, black level included), and `colorAt(x, y)`
 gives the colour of the filter over each well (RED, GREEN or BLUE). It also
 gives the black and white levels and the camera's crop. It reads the A7 IV's
 Lossless Comp (L) files (tiled lossless JPEG), and its values match LibRaw's
-exactly. `java ArwReader file.ARW [out.raw]` prints what it read, and with
+exactly. It also decrypts Sony's private block for the camera's white
+balance. `java ArwReader file.ARW [out.raw]` prints what it read, and with
 out.raw writes the values as little-endian 16-bit words.
+
+ArwDemosaic turns those values into red, green and blue images of shorts:
+the black level off, the camera's white balance on, then Malvar, He and
+Cutler's gradient-corrected interpolation for each well's two missing
+colours, over the camera's crop. That gives the camera's own linear colours
+(0 to 15871 on the A7 IV); the camera's colour matrix and the sRGB curve then
+make them standard sRGB, in 16 bits (0 to 65535), which keeps every step of
+the 14-bit data. The levels come within 0.01-0.03% of LibRaw's, and the
+pixels agree with its DCB to about 49 dB in sRGB (56 dB linear). The colour
+matrix is in a table by camera model (the A7 IV's for now). `java ArwDemosaic
+file.ARW out.png [--linear] [--no-white-balance]` writes a 16-bit-per-channel
+PNG, sRGB, or with --linear the camera's linear colours (values times 4,
+gamma 1).
