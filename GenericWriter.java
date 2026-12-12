@@ -32,7 +32,8 @@ import javax.swing.*;
 // Deep images: a 16-bit PNG whose values have more than 8 bits (such as
 // ArwDemosaic's camera colours, 14 bits) is coded at its own precision
 // (DeepImage): Color Resolution then drops up to depth - 1 bits, Smoothing
-// is off (it's built for 8-bit values), and the preview shows the values as
+// works in a square-root domain where the noise is even (SmoothMapper's
+// deep images; for now, Java only), and the preview shows the values as
 // DeepImage.displayPixels makes them (camera colours with their white
 // balance, colour matrix and sRGB curve). The file starts with DeepImage's
 // prefix (DeepImage.PREFIX_ID, the depth and the PNG's description: profile,
@@ -469,12 +470,6 @@ public class GenericWriter
 			                                                new int[] {smooth_bilateral[c], smooth_anisotropic[c]}, on, two));
 			smooth_slider[2 * c] = two[0]; smooth_slider[2 * c + 1] = two[1];
 		}
-		if(deep != null)
-		{
-			// SmoothMapper is built for 8-bit values.
-			smooth_menu.setEnabled(false);
-			smooth_menu.setToolTipText("Smoothing works on 8-bit images only");
-		}
 		quant_menu.add(smooth_menu);
 		// Error Correction (below a separator) is not a quantizing step: it blends
 		// the preview back toward the original by correction/10. Preview only;
@@ -560,9 +555,9 @@ public class GenericWriter
 	int[][] smoothedSource()
 	{
 		int[] with = {smooth_bilateral[0], smooth_bilateral[1], smooth_bilateral[2], smooth_anisotropic[0], smooth_anisotropic[1], smooth_anisotropic[2]};
-		if(Arrays.equals(with, new int[6]) || deep != null) return source;
+		if(Arrays.equals(with, new int[6])) return source;
 		if(smoothed != null && Arrays.equals(with, smoothed_with)) return smoothed;
-		smoothed      = SmoothMapper.smooth(source, image_xdim, image_ydim, smooth_bilateral, smooth_anisotropic, Runtime.getRuntime().availableProcessors());
+		smoothed      = SmoothMapper.smooth(source, image_xdim, image_ydim, smooth_bilateral, smooth_anisotropic, Runtime.getRuntime().availableProcessors(), depth);
 		smoothed_with = with;
 		return smoothed;
 	}

@@ -64,16 +64,20 @@ GenericWriter and GenericReader also code **deep images**: 16-bit PNGs whose
 values have more than 8 bits, such as ArwDemosaic's camera colours (14 bits).
 The precision is found from the values (DeepImage), and everything is coded
 at it: Color Resolution then drops up to depth - 1 bits, and every coding,
-delta type and band count works as for 8 bits. Smoothing is off for them (it's
-built for 8-bit values). The preview shows camera colours with their white
+delta type and band count works as for 8 bits. Smoothing works on them in a
+square-root domain, where the sensor's noise is about the same at every
+brightness (SmoothMapper), so a level does about what it does to an 8-bit
+image: on an A7 IV crop at ISO 100, the ISO 100 levels with 3 bits dropped
+make the file 38% the size of the lossless one. The preview shows camera colours with their white
 balance, colour matrix and sRGB curve, from the PNG's text entries. The file
 starts with a prefix (DeepImage: 'D', the depth and the PNG's profile, gamma
 and text entries), then is the usual format; 8-bit images' files are
 unchanged. `java GenericReader file [out.png]` writes the decoded image: a
 deep one as a 16-bit PNG with its profile and text entries (byte-identical to
-the original when coded losslessly), an 8-bit one as an ordinary PNG. Deep
-files are Java only for now: NativeEncoder and DeltaEncoder3 don't read or
-write them yet.
+the original when coded losslessly), an 8-bit one as an ordinary PNG.
+DeltaEncoder3's generic_writer.py and generic_reader.py and NativeEncoder's
+NativeWriter and NativeReader write and read the same deep files, smoothing
+included, byte for byte.
 
 HuffmanWriter2 and HuffmanReader2 have a Huffman coding of their own: the
 deltas (least-squares or average, the **Delta** menu) are coded directly, with

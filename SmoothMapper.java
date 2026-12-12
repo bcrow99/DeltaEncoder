@@ -29,6 +29,20 @@
  * the finest noise wasn't reduced). The values are kept in 256ths between
  * passes.
  * </ul>
+ *
+ * <p>Deep images (more than 8 bits a value: GenericWriter's 16-bit PNGs, such
+ * as ArwDemosaic's linear camera colours) are smoothed in a square-root
+ * domain: each value v (0 to top = 2<sup>depth</sup> - 1) becomes t =
+ * round(S sqrt(v / top)), S = 255 unit, unit = 2<sup>depth - 7</sup> (128
+ * at 14 bits), where the sensor's noise is about the same size at every
+ * brightness, as in the gamma-encoded 8-bit images the levels were tuned
+ * on. There the filters work as on 8-bit values scaled by unit (the range
+ * sigma, the diffusion's K and the tables' span all times unit), so a level
+ * does about what it does to an 8-bit image; then t goes back to v =
+ * round(top t<sup>2</sup> / S<sup>2</sup>). t has a step of at most about one v
+ * (at the top), so nothing is lost but what the smoothing changes. The
+ * square roots are IEEE (the same in every language) and the way back is
+ * in integers. 8-bit images are smoothed exactly as before.
  */
 public class SmoothMapper
 {
@@ -70,6 +84,28 @@ public class SmoothMapper
 	 */
 	public static int[][] smooth(int[][] rgb, int xdim, int ydim, int[] bilateral, int[] anisotropic, int threads)
 	{
+		return smooth(rgb, xdim, ydim, bilateral, anisotropic, threads, 8);
+	}
+
+	/**
+	 * smooth for values of any depth: 8 bits as above; deeper values in the
+	 * square-root domain (see the class comment), red, green and blue kept to
+	 * 0 to 2<sup>depth</sup> - 1.
+	 *
+	 * @param rgb         red, green and blue (0 to 2<sup>depth</sup> - 1)
+	 * @param xdim        the width
+	 * @param ydim        the height
+	 * @param bilateral   each channel's bilateral level (G, G - R, G - B): 0 to MAX_LEVEL
+	 * @param anisotropic each channel's anisotropic level: 0 to MAX_LEVEL
+	 * @param threads     the threads to use
+	 * @param depth       the bits of each value, 8 to 16
+	 * @return the smoothed channels (new arrays), or rgb itself if every
+	 *         level is 0
+	 */
+	public static int[][] smooth(int[][] rgb, int xdim, int ydim, int[] bilateral, int[] anisotropic, int threads, int depth)
+	{
+		if(depth > 8)
+			return smoothDeep(rgb, xdim, ydim, bilateral, anisotropic, threads, depth);
 		boolean any = false;
 		for(int c = 0; c < 3; c++) any |= bilateral[c] > 0 || anisotropic[c] > 0;
 		if(!any) return rgb;
@@ -79,8 +115,8 @@ public class SmoothMapper
 		for(int c = 0; c < 3; c++)
 		{
 			int lo = (c == 0) ? 0 : -255;
-			if(bilateral[c] > 0)   ch[c] = bilateral(ch[c], xdim, ydim, Math.min(bilateral[c], MAX_LEVEL), threads);
-			if(anisotropic[c] > 0) ch[c] = anisotropic(ch[c], xdim, ydim, Math.min(anisotropic[c], MAX_LEVEL), lo, 255, threads);
+			if(bilateral[c] > 0)   ch[c] = bilateral(ch[c], xdim, ydim, Math.min(bilateral[c], MAX_LEVEL), 1, threads);
+			if(anisotropic[c] > 0) ch[c] = anisotropic(ch[c], xdim, ydim, Math.min(anisotropic[c], MAX_LEVEL), lo, 255, 1, threads);
 		}
 		int[][] out = {new int[n], ch[0].clone(), new int[n]};
 		for(int k = 0; k < n; k++)
@@ -89,6 +125,68 @@ public class SmoothMapper
 			out[2][k] = Math.max(0, Math.min(255, ch[0][k] - ch[2][k]));
 		}
 		return out;
+	}
+
+	/**
+	 * smooth for a deep image: into the square-root domain, G, G - R and G -
+	 * B smoothed there as 8-bit values scaled by unit, red and blue rebuilt
+	 * (kept to 0 to S), and back.
+	 */
+	private static int[][] smoothDeep(int[][] rgb, int xdim, int ydim, int[] bilateral, int[] anisotropic, int threads, int depth)
+	{
+		boolean any = false;
+		for(int c = 0; c < 3; c++) any |= bilateral[c] > 0 || anisotropic[c] > 0;
+		if(!any) return rgb;
+		int n = xdim * ydim, top = (1 << depth) - 1, unit = 1 << (depth - 7), span = 255 * unit;
+		int[] root = rootTable(depth);
+		int[][] t = new int[3][n];
+		for(int c = 0; c < 3; c++)
+			for(int k = 0; k < n; k++) t[c][k] = root[Math.max(0, Math.min(top, rgb[c][k]))];
+		int[][] ch = {t[1], new int[n], new int[n]};
+		for(int k = 0; k < n; k++) { ch[1][k] = t[1][k] - t[0][k]; ch[2][k] = t[1][k] - t[2][k]; }
+		for(int c = 0; c < 3; c++)
+		{
+			int lo = (c == 0) ? 0 : -span;
+			if(bilateral[c] > 0)   ch[c] = bilateral(ch[c], xdim, ydim, Math.min(bilateral[c], MAX_LEVEL), unit, threads);
+			if(anisotropic[c] > 0) ch[c] = anisotropic(ch[c], xdim, ydim, Math.min(anisotropic[c], MAX_LEVEL), lo, span, unit, threads);
+		}
+		int[][] out = new int[3][n];
+		for(int k = 0; k < n; k++)
+		{
+			out[0][k] = square(Math.max(0, Math.min(span, ch[0][k] - ch[1][k])), top, span);
+			out[1][k] = square(ch[0][k], top, span);
+			out[2][k] = square(Math.max(0, Math.min(span, ch[0][k] - ch[2][k])), top, span);
+		}
+		return out;
+	}
+
+	/**
+	 * Into the square-root domain: for each value v, 0 to top =
+	 * 2<sup>depth</sup> - 1, round(S sqrt(v / top)), S = 255 unit.
+	 *
+	 * @param depth the bits of each value
+	 * @return the table
+	 */
+	static int[] rootTable(int depth)
+	{
+		int top = (1 << depth) - 1, span = 255 << (depth - 7);
+		int[] t = new int[top + 1];
+		for(int v = 0; v <= top; v++) t[v] = (int) Math.floor(span * Math.sqrt((double) v / top) + 0.5);
+		return t;
+	}
+
+	/**
+	 * Out of the square-root domain: round(top t<sup>2</sup> / S<sup>2</sup>), in integers (halves up).
+	 *
+	 * @param t    the value there, 0 to span
+	 * @param top  the largest value
+	 * @param span S
+	 * @return the value
+	 */
+	static int square(int t, int top, int span)
+	{
+		long s2 = (long) span * span;
+		return (int) ((2L * top * t * t + s2) / (2 * s2));
 	}
 
 	// ---- The bilateral filter -------------------------------------------------
@@ -111,17 +209,18 @@ public class SmoothMapper
 
 	/**
 	 * The bilateral filter's range weights at a level: ONE
-	 * exp(-d<sup>2</sup> / (2 sigma<sup>2</sup>)), sigma = level<sup>2</sup>,
-	 * rounded, for d from 0 to SPAN.
+	 * exp(-d<sup>2</sup> / (2 sigma<sup>2</sup>)), sigma = level<sup>2</sup>
+	 * unit, rounded, for d from 0 to SPAN unit.
 	 *
 	 * @param level the level
+	 * @param unit  1 for 8-bit values; a deep image's scale (smoothDeep)
 	 * @return the weights
 	 */
-	static int[] rangeWeights(int level)
+	static int[] rangeWeights(int level, int unit)
 	{
-		double sigma = level * level, r2 = 2.0 * sigma * sigma;
-		int[] w = new int[SPAN + 1];
-		for(int d = 0; d <= SPAN; d++) w[d] = (int) Math.floor(ONE * StrictMath.exp(-(double) (d * d) / r2) + 0.5);
+		double sigma = level * level * unit, r2 = 2.0 * sigma * sigma;
+		int[] w = new int[SPAN * unit + 1];
+		for(int d = 0; d < w.length; d++) w[d] = (int) Math.floor(ONE * StrictMath.exp(-((double) d * d) / r2) + 0.5);
 		return w;
 	}
 
@@ -133,12 +232,13 @@ public class SmoothMapper
 	 * @param xdim    the width
 	 * @param ydim    the height
 	 * @param level   1 to MAX_LEVEL
+	 * @param unit    1 for 8-bit values; a deep image's scale (smoothDeep)
 	 * @param threads the threads to use
 	 * @return the smoothed channel
 	 */
-	static int[] bilateral(int[] src, int xdim, int ydim, int level, int threads)
+	static int[] bilateral(int[] src, int xdim, int ydim, int level, int unit, int threads)
 	{
-		int[] ws = spatialWeights(), wr = rangeWeights(level);
+		int[] ws = spatialWeights(), wr = rangeWeights(level, unit);
 		int[] dst = new int[src.length];
 		int size = 2 * RADIUS + 1, parts = Math.max(1, Math.min(threads, ydim));
 		ViewerSupport.parallel(parts, part ->
@@ -175,17 +275,18 @@ public class SmoothMapper
 	/**
 	 * Anisotropic diffusion's step weights at a level: ONE lambda
 	 * exp(-d<sup>2</sup> / K<sup>2</sup>), lambda 0.2 (ONE exp(...) / 5),
-	 * K = 3 level + 5, rounded, for d from 0 to SPAN.
+	 * K = (3 level + 5) unit, rounded, for d from 0 to SPAN unit.
 	 *
 	 * @param level the level
+	 * @param unit  1 for 8-bit values; a deep image's scale (smoothDeep)
 	 * @return the weights
 	 */
-	static int[] stepWeights(int level)
+	static int[] stepWeights(int level, int unit)
 	{
-		int    k  = 3 * level + 5;
-		double k2 = k * k;
-		int[] w = new int[SPAN + 1];
-		for(int d = 0; d <= SPAN; d++) w[d] = (int) Math.floor(ONE * StrictMath.exp(-(double) (d * d) / k2) / 5.0 + 0.5);
+		int    k  = (3 * level + 5) * unit;
+		double k2 = (double) k * k;
+		int[] w = new int[SPAN * unit + 1];
+		for(int d = 0; d < w.length; d++) w[d] = (int) Math.floor(ONE * StrictMath.exp(-((double) d * d) / k2) / 5.0 + 0.5);
 		return w;
 	}
 
@@ -202,12 +303,13 @@ public class SmoothMapper
 	 * @param level   1 to MAX_LEVEL (the passes)
 	 * @param lo      the least value
 	 * @param hi      the greatest value
+	 * @param unit    1 for 8-bit values; a deep image's scale (smoothDeep)
 	 * @param threads the threads to use
 	 * @return the smoothed channel
 	 */
-	static int[] anisotropic(int[] src, int xdim, int ydim, int level, int lo, int hi, int threads)
+	static int[] anisotropic(int[] src, int xdim, int ydim, int level, int lo, int hi, int unit, int threads)
 	{
-		int[] step = stepWeights(level);
+		int[] step = stepWeights(level, unit);
 		int[][] u = new int[2][src.length];
 		for(int k = 0; k < src.length; k++) u[0][k] = src[k] << 8;
 		int parts = Math.max(1, Math.min(threads, ydim));
@@ -237,7 +339,7 @@ public class SmoothMapper
 
 	/**
 	 * One neighbour's flow: its step weight (by the difference in whole
-	 * values, rounded, at most SPAN) times the difference.
+	 * values, rounded, at most the table's end) times the difference.
 	 *
 	 * @param d    the difference, in 256ths
 	 * @param step the step weights
@@ -245,6 +347,6 @@ public class SmoothMapper
 	 */
 	private static long flow(int d, int[] step)
 	{
-		return (long) step[Math.min(SPAN, (Math.abs(d) + 128) >> 8)] * d;
+		return (long) step[Math.min(step.length - 1, (Math.abs(d) + 128) >> 8)] * d;
 	}
 }
