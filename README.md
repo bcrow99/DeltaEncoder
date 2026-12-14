@@ -130,6 +130,38 @@ the white balance to the values; --srgb gives standard sRGB in 16 bits (white
 balance, colour matrix and sRGB curve; within 0.01% of LibRaw's levels). The
 colour matrix is in a table by camera model (the A7 IV's for now).
 `java ArwDemosaic file.ARW out.png [--white-balance | --srgb]` writes a
-16-bit-per-channel PNG (linear values times 4). ArwDemosaicer does the same
-in a window: File > Open... chooses an ARW and shows it; File > Save... asks
-which of the three outputs to write, and where.
+16-bit-per-channel PNG (linear values times 4).
+
+DngReader and DngDemosaic do the same for DNG files (phones, many cameras,
+Adobe's DNG Converter), again in Java alone. DngReader reads a colour mosaic
+(such as MotionCam's) or linear raw, already demosaiced by the camera (such
+as a Samsung phone's Pro mode), stored uncompressed (8, 16 or packed bits)
+or as lossless JPEG in strips or tiles; lossy JPEG and JPEG XL DNGs are
+refused. It puts the values in standard form, as the DNG specification
+says: the linearization table, the black levels (with their repeat pattern
+and row and column deltas) taken off, and the lens shading maps of
+OpcodeList2 (GainMap) applied, which phones use for their dark corners;
+then scaled by a power of 2 to a full scale of up to 14 bits, so the gains
+add no rounding. Without gain maps they're the file's values exactly. The
+white balance (AsShotNeutral) and the colour matrix (ColorMatrix, for D65
+if there's one, with CameraCalibration and AnalogBalance) come from the file
+itself, so no table of cameras is needed. DngDemosaic demosaics a mosaic
+with ArwDemosaic's own code (both readers are MosaicMappers), takes linear raw
+as it is, and writes the same three PNGs with a profile and text entries,
+for GenericWriter's deep images: `java DngDemosaic file.dng out.png
+[--white-balance | --srgb]`; `java DngReader file.dng` prints what it read.
+On a MotionCam and a Samsung DNG, the values read match LibRaw's exactly
+(the MotionCam's with the same gain maps applied), and the sRGB images are
+within 0.2% of LibRaw's levels (the Samsung's, with no demosaicing, 82 dB
+from it). Both readers give the file's Orientation tag; ArwDemosaic and
+DngDemosaic write the image as stored, Demosaicer turns it upright.
+
+Demosaicer does both, ARW and DNG, in windows or from the command line, a
+file or a folder at a time. `java Demosaicer [file]` opens a raw file (or
+asks what to do) and shows it upright in sRGB; File > Save... asks which of
+the three outputs to write, whether to turn it upright, and where; File >
+Convert Folder... converts every ARW and DNG in a folder the same way, in a
+window that shows how far it has got. `java Demosaicer in out
+[--white-balance | --srgb] [--as-stored]` does it without windows: in a raw
+file or a folder, out a PNG or a folder (name.png, name_wb.png or
+name_srgb.png for each raw file); upright unless --as-stored.

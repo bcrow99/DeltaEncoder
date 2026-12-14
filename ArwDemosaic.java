@@ -42,7 +42,7 @@ public class ArwDemosaic
     }
 
     /**
-     * Demosaics an ARW's raw values into the camera's linear colours.
+     * Demosaics raw values (an ARW's, or a DNG's) into the camera's linear colours.
      *
      * @param arw the raw values, as read
      * @param whiteBalance red, green and blue multipliers (green 1), or null
@@ -50,14 +50,14 @@ public class ArwDemosaic
      * @return {red, green, blue}, each arw.cropWidth * arw.cropHeight, row by
      *         row, 0 to arw.whiteLevel - arw.blackLevel
      */
-    public static short[][] demosaic(ArwReader arw, double[] whiteBalance)
+    public static short[][] demosaic(MosaicMapper arw, double[] whiteBalance)
     {
         return demosaic(arw, whiteBalance, null);
     }
 
     /**
-     * Demosaics an ARW's raw values, and if given a colour matrix turns them
-     * into sRGB in the same pass (as {@link #toSrgb} would).
+     * Demosaics raw values, and if given a colour matrix turns them into
+     * sRGB in the same pass (as {@link #toSrgb} would).
      *
      * @param arw the raw values, as read
      * @param whiteBalance red, green and blue multipliers (green 1), or null for none
@@ -67,10 +67,10 @@ public class ArwDemosaic
      *         row: linear 0 to arw.whiteLevel - arw.blackLevel, or sRGB 0 to
      *         65535 kept in shorts (read with &amp; 0xffff)
      */
-    public static short[][] demosaic(ArwReader arw, double[] whiteBalance, double[][] srgbFromCamera)
+    public static short[][] demosaic(MosaicMapper arw, double[] whiteBalance, double[][] srgbFromCamera)
     {
-        int width = arw.width, height = arw.height;
-        int top = arw.whiteLevel - arw.blackLevel;
+        int width = arw.width(), height = arw.height();
+        int top = arw.whiteLevel() - arw.blackLevel();
         short[] mosaic = balancedMosaic(arw, whiteBalance);
         SrgbConverter converter = srgbFromCamera != null ? new SrgbConverter(srgbFromCamera, top) : null;
 
@@ -86,14 +86,14 @@ public class ArwDemosaic
             blueKernel[p] = kernel(arw, x, y, ArwReader.CfaColor.BLUE);
         }
 
-        int outWidth = arw.cropWidth, outHeight = arw.cropHeight;
+        int outWidth = arw.cropWidth(), outHeight = arw.cropHeight(), cropLeft = arw.cropLeft(), cropTop = arw.cropTop();
         short[][] rgb = new short[3][outWidth * outHeight];
         IntStream.range(0, outHeight).parallel().forEach(row -> {
-            int y = arw.cropTop + row;
+            int y = cropTop + row;
             boolean rowInside = y >= 2 && y < height - 2;
             for (int col = 0; col < outWidth; col++)
             {
-                int x = arw.cropLeft + col;
+                int x = cropLeft + col;
                 int p = (y & 1) * 2 + (x & 1);
                 int i = y * width + x;
                 int r, g, b;
@@ -105,9 +105,9 @@ public class ArwDemosaic
                 }
                 else
                 {
-                    r = weightedAtEdge(arw, mosaic, x, y, redKernel[p]);
-                    g = weightedAtEdge(arw, mosaic, x, y, greenKernel[p]);
-                    b = weightedAtEdge(arw, mosaic, x, y, blueKernel[p]);
+                    r = weightedAtEdge(width, height, mosaic, x, y, redKernel[p]);
+                    g = weightedAtEdge(width, height, mosaic, x, y, greenKernel[p]);
+                    b = weightedAtEdge(width, height, mosaic, x, y, blueKernel[p]);
                 }
                 r = r < 0 ? 0 : r > top ? top : r;
                 g = g < 0 ? 0 : g > top ? top : g;
@@ -127,10 +127,11 @@ public class ArwDemosaic
     }
 
     /** Black level off, white balance on (in fixed point), clipped: the mosaic the interpolation works on. */
-    private static short[] balancedMosaic(ArwReader arw, double[] whiteBalance)
+    private static short[] balancedMosaic(MosaicMapper arw, double[] whiteBalance)
     {
-        int width = arw.width, height = arw.height;
-        int top = arw.whiteLevel - arw.blackLevel;
+        int width = arw.width(), height = arw.height();
+        int top = arw.whiteLevel() - arw.blackLevel();
+        short[] data = arw.data();
         int[] multiplier = new int[4];   // times 4096, for each position of the 2 x 2 pattern
         for (int p = 0; p < 4; p++)
         {
@@ -140,10 +141,10 @@ public class ArwDemosaic
         short[] mosaic = new short[width * height];
         IntStream.range(0, height).parallel().forEach(y -> {
             int m0 = multiplier[(y & 1) * 2], m1 = multiplier[(y & 1) * 2 + 1];
-            int black = arw.blackLevel;
+            int black = arw.blackLevel();
             for (int x = 0, i = y * width; x < width; x++, i++)
             {
-                int v = ((arw.data[i] - black) * ((x & 1) == 0 ? m0 : m1) + 2048) >> 12;
+                int v = ((data[i] - black) * ((x & 1) == 0 ? m0 : m1) + 2048) >> 12;
                 mosaic[i] = (short) (v < 0 ? 0 : v > top ? top : v);
             }
         });
@@ -172,7 +173,7 @@ public class ArwDemosaic
          {-2, 0, -3}, {2, 0, -3}, {0, -2, -3}, {0, 2, -3}}};
 
     /** Which interpolation gives colour `want` at a well at (x, y). */
-    private static int kernel(ArwReader arw, int x, int y, ArwReader.CfaColor want)
+    private static int kernel(MosaicMapper arw, int x, int y, ArwReader.CfaColor want)
     {
         ArwReader.CfaColor own = arw.colorAt(x, y);
         if (own == want)
@@ -210,11 +211,11 @@ public class ArwDemosaic
     }
 
     /** The same, for a well near the edge: neighbours outside are reflected back in. */
-    private static int weightedAtEdge(ArwReader arw, short[] mosaic, int x, int y, int kernel)
+    private static int weightedAtEdge(int width, int height, short[] mosaic, int x, int y, int kernel)
     {
         int sum = 0;
         for (int[] w : WEIGHTS[kernel])
-            sum += w[2] * mosaic[mirror(y + w[1], arw.height) * arw.width + mirror(x + w[0], arw.width)];
+            sum += w[2] * mosaic[mirror(y + w[1], height) * width + mirror(x + w[0], width)];
         return (sum + 8) >> 4;
     }
 
@@ -257,6 +258,21 @@ public class ArwDemosaic
         int[] coefficients = CAMERA_FROM_XYZ.get(model);
         if (coefficients == null)
             return null;
+        double[] cameraFromXyz = new double[9];
+        for (int k = 0; k < 9; k++)
+            cameraFromXyz[k] = coefficients[k] / 10000.0;
+        return srgbFromCamera(cameraFromXyz);
+    }
+
+    /**
+     * The same, from a camera colour matrix itself (XYZ, D65, to the
+     * camera's colours; such as a DNG's ColorMatrix).
+     *
+     * @param cameraFromXyz the matrix, row by row (9 numbers)
+     * @return a 3 x 3 matrix
+     */
+    public static double[][] srgbFromCamera(double[] cameraFromXyz)
+    {
         double[][] cameraFromSrgb = new double[3][3];
         for (int i = 0; i < 3; i++)
         {
@@ -264,7 +280,7 @@ public class ArwDemosaic
             for (int j = 0; j < 3; j++)
             {
                 for (int k = 0; k < 3; k++)
-                    cameraFromSrgb[i][j] += coefficients[3 * i + k] / 10000.0 * XYZ_FROM_SRGB[k][j];
+                    cameraFromSrgb[i][j] += cameraFromXyz[3 * i + k] * XYZ_FROM_SRGB[k][j];
                 rowSum += cameraFromSrgb[i][j];
             }
             for (int j = 0; j < 3; j++)
@@ -690,6 +706,21 @@ public class ArwDemosaic
      */
     public static String convert(ArwReader arw, String path, int output) throws IOException
     {
+        return convert(arw, path, output, false);
+    }
+
+    /**
+     * The same, turned upright if asked (by the file's Orientation tag).
+     *
+     * @param arw     the raw values, as read
+     * @param path    the PNG to write
+     * @param output  CAMERA, WHITE_BALANCED or SRGB
+     * @param upright true to turn the image as the camera says it was held
+     * @return what was written, in words
+     * @throws IOException if the PNG can't be written, or the file lacks what the output needs
+     */
+    public static String convert(ArwReader arw, String path, int output, boolean upright) throws IOException
+    {
         boolean srgb = output == SRGB, balance = output == WHITE_BALANCED;
         double[][] matrix = srgbFromCamera(arw.model);
         if (srgb && matrix == null)
@@ -731,9 +762,72 @@ public class ArwDemosaic
         if (!srgb && matrix != null)
             profile = iccProfile(matrix, balance ? null : arw.whiteBalance, top * scale,
                     arw.model + " camera RGB, linear" + (balance ? ", white-balanced" : ""));
-        writePng(path, rgb, arw.cropWidth, arw.cropHeight, scale, srgb, profile, text);
-        return String.format("%s: %d x %d, %s", path, arw.cropWidth, arw.cropHeight,
+        int width = arw.cropWidth, height = arw.cropHeight;
+        if (upright && arw.orientation != 1)
+        {
+            rgb = orient(rgb, width, height, arw.orientation);
+            text.put("Orientation", "turned upright (the file's Orientation " + arw.orientation + ")");
+            if (turnsSideways(arw.orientation))
+            {
+                width = arw.cropHeight;
+                height = arw.cropWidth;
+            }
+        }
+        writePng(path, rgb, width, height, scale, srgb, profile, text);
+        return String.format("%s: %d x %d, %s", path, width, height,
                 srgb ? "sRGB" : balance ? "camera colours, linear, white-balanced" : "camera colours, linear");
+    }
+
+    /**
+     * Whether an orientation (EXIF's, 1 to 8) swaps width and height.
+     *
+     * @param orientation the Orientation tag's value
+     * @return true for 5 to 8
+     */
+    public static boolean turnsSideways(int orientation)
+    {
+        return orientation >= 5 && orientation <= 8;
+    }
+
+    /**
+     * Turns an image as an Orientation tag (EXIF's) says, so it's upright: 2
+     * mirrored left to right, 3 turned half, 4 mirrored top to bottom, 5
+     * transposed, 6 turned a quarter clockwise, 7 transposed the other way,
+     * 8 turned a quarter anticlockwise; 1 (or anything else) as it is.
+     *
+     * @param rgb         {red, green, blue}, each width * height, row by row
+     * @param width       the width as stored
+     * @param height      the height as stored
+     * @param orientation the Orientation tag's value
+     * @return the turned image (new arrays; height * width for 5 to 8), or rgb itself for 1
+     */
+    public static short[][] orient(short[][] rgb, int width, int height, int orientation)
+    {
+        if (orientation < 2 || orientation > 8)
+            return rgb;
+        boolean sideways = turnsSideways(orientation);
+        int outWidth = sideways ? height : width, outHeight = sideways ? width : height;
+        short[][] out = new short[rgb.length][width * height];
+        IntStream.range(0, outHeight).parallel().forEach(y -> {
+            for (int x = 0; x < outWidth; x++)
+            {
+                // Where (x, y) of the upright image is in the stored one.
+                int sx, sy;
+                switch (orientation)
+                {
+                    case 2: sx = width - 1 - x; sy = y; break;
+                    case 3: sx = width - 1 - x; sy = height - 1 - y; break;
+                    case 4: sx = x; sy = height - 1 - y; break;
+                    case 5: sx = y; sy = x; break;
+                    case 6: sx = y; sy = height - 1 - x; break;
+                    case 7: sx = width - 1 - y; sy = height - 1 - x; break;
+                    default: sx = width - 1 - y; sy = x; break;   // 8
+                }
+                for (int c = 0; c < rgb.length; c++)
+                    out[c][y * outWidth + x] = rgb[c][sy * width + sx];
+            }
+        });
+        return out;
     }
 
     /**
@@ -742,8 +836,8 @@ public class ArwDemosaic
      * with only the black level taken off (values times 4), plus an ICC
      * profile and text entries saying how to show them; --white-balance also
      * applies the camera's white balance; --srgb gives standard sRGB (white
-     * balance, colour matrix and sRGB curve). ArwDemosaicer does the same in
-     * a window.
+     * balance, colour matrix and sRGB curve). Demosaicer does the same in
+     * a window, for ARW and DNG files and folders of them.
      *
      * @param args the ARW file, the PNG to write, and an option
      * @throws IOException if a file can't be read or written

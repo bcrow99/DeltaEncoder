@@ -23,7 +23,7 @@ import java.util.stream.IntStream;
  * block of wells. Other ARW types (uncompressed, the older lossy compressed
  * format, and the M and S sizes, which are not mosaics) are refused.
  */
-public class ArwReader
+public class ArwReader implements MosaicMapper
 {
     /** The colour of the filter over a pixel well. */
     public enum CfaColor
@@ -60,12 +60,18 @@ public class ArwReader
     public final double[] whiteBalance;
     /** The camera model the file names (such as ILCE-7M4), or "" if it doesn't. */
     public final String model;
+    /**
+     * How the image is turned (the Orientation tag, as in EXIF: 1 as stored,
+     * 6 turned a quarter clockwise to be upright, 3 half, 8 a quarter
+     * anticlockwise; 2, 4, 5 and 7 mirrored); 1 if the file doesn't say.
+     */
+    public final int orientation;
 
     // The 2 x 2 colour pattern: pattern[(y & 1) * 2 + (x & 1)].
     private final CfaColor[] pattern;
 
     private ArwReader(int width, int height, short[] data, int blackLevel, int whiteLevel, int[] crop,
-                      CfaColor[] pattern, double[] whiteBalance, String model)
+                      CfaColor[] pattern, double[] whiteBalance, String model, int orientation)
     {
         this.width = width;
         this.height = height;
@@ -79,6 +85,7 @@ public class ArwReader
         this.pattern = pattern;
         this.whiteBalance = whiteBalance;
         this.model = model;
+        this.orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
     }
 
     /**
@@ -88,10 +95,22 @@ public class ArwReader
      * @param y the row, 0 to height - 1
      * @return RED, GREEN or BLUE
      */
+    @Override
     public CfaColor colorAt(int x, int y)
     {
         return pattern[(y & 1) * 2 + (x & 1)];
     }
+
+    // MosaicMapper: the fields, for ArwDemosaic.
+    @Override public int width() { return width; }
+    @Override public int height() { return height; }
+    @Override public short[] data() { return data; }
+    @Override public int blackLevel() { return blackLevel; }
+    @Override public int whiteLevel() { return whiteLevel; }
+    @Override public int cropLeft() { return cropLeft; }
+    @Override public int cropTop() { return cropTop; }
+    @Override public int cropWidth() { return cropWidth; }
+    @Override public int cropHeight() { return cropHeight; }
 
     /**
      * The raw value of the well at (x, y).
@@ -173,8 +192,9 @@ public class ArwReader
             decodeTile(bytes, tileOffsets[t], tileOffsets[t] + tileSizes[t], data, width, height,
                        left, top, tileWidth, tileHeight);
         });
+        Ifd ifd0 = new Ifd(file, file.getInt(4));
         return new ArwReader(width, height, data, blackLevel, whiteLevel, crop, pattern, whiteBalance(file),
-                new Ifd(file, file.getInt(4)).text(272));
+                ifd0.text(272), ifd0.value(274, 1));
     }
 
     // ------------------------------------------------------- white balance
@@ -591,6 +611,7 @@ public class ArwReader
         System.out.println("pattern: " + arw.colorAt(0, 0) + " " + arw.colorAt(1, 0) + " / "
                 + arw.colorAt(0, 1) + " " + arw.colorAt(1, 1));
         System.out.println("model: " + arw.model);
+        System.out.println("orientation: " + arw.orientation);
         if (arw.whiteBalance != null)
             System.out.printf("white balance: red %.4f, green 1, blue %.4f%n", arw.whiteBalance[0], arw.whiteBalance[2]);
         if (args.length > 1)
