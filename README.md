@@ -114,8 +114,10 @@ LibRaw): one array of shorts with a value for every pixel well, row by row,
 as the camera recorded them (14-bit, black level included), and `colorAt(x, y)`
 gives the colour of the filter over each well (RED, GREEN or BLUE). It also
 gives the black and white levels and the camera's crop. It reads the A7 IV's
-Lossless Comp (L) files (tiled lossless JPEG), and its values match LibRaw's
-exactly. It also decrypts Sony's private block for the camera's white
+three full-size RAW File Types: Lossless Comp (L) (tiled lossless JPEG),
+Uncompressed, and Compressed (Sony's lossy format, also on older cameras,
+whose 11-bit values go through the file's tone curve to 14 bits). Its values
+match LibRaw's exactly. It also decrypts Sony's private block for the camera's white
 balance. `java ArwReader file.ARW [out.raw]` prints what it read, and with
 out.raw writes the values as little-endian 16-bit words.
 

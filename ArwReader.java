@@ -17,11 +17,23 @@ import java.util.stream.IntStream;
  * says which. The camera's white balance for the shot comes with them.
  * ArwDemosaic turns them into red, green and blue images.
  * <p>
- * Handles the ARW the A7 IV writes with RAW File Type "Lossless Comp (L)":
- * the mosaic in 512 x 512 tiles, each tile a lossless JPEG (ITU T.81,
- * process 14) whose four components are the four positions of each 2 x 2
- * block of wells. Other ARW types (uncompressed, the older lossy compressed
- * format, and the M and S sizes, which are not mosaics) are refused.
+ * Handles the three RAW File Types the A7 IV writes at full size:
+ * <ul>
+ * <li>"Lossless Comp (L)" (compression 7): the mosaic in 512 x 512 tiles,
+ * each tile a lossless JPEG (ITU T.81, process 14) whose four components
+ * are the four positions of each 2 x 2 block of wells.</li>
+ * <li>"Uncompressed" (compression 32767, two bytes a well): the mosaic in
+ * one strip, a 16-bit number for each well.</li>
+ * <li>"Compressed" (compression 32767, one byte a well): Sony's lossy
+ * format, also on older cameras. Each 16 bytes hold 16 wells of one colour
+ * from 32 columns of a row: the largest and smallest value (11 bits each),
+ * where they are (4 bits each), and the other 14 as 7-bit steps up from the
+ * smallest, shifted left 0 to 4 bits depending on the spread. The 11-bit
+ * values go through the tone curve in tag 0x7010 to 14 bits, as LibRaw
+ * does; they can go a little above the white level, which the demosaic
+ * clips.</li>
+ * </ul>
+ * Lossless Comp (M) and (S) are refused: they are not mosaics.
  */
 public class ArwReader implements MosaicMapper
 {
@@ -149,8 +161,9 @@ public class ArwReader implements MosaicMapper
         if (raw == null)
             throw new IOException(path + ": no raw mosaic found");
         int compression = raw.value(259, 0);
-        if (compression != 7)
-            throw new IOException(path + ": compression " + compression + " not handled (only Lossless Comp L, 7)");
+        if (compression != 7 && compression != SONY_RAW)
+            throw new IOException(path + ": compression " + compression
+                    + " not handled (only Lossless Comp L, 7, and Sony's own, 32767)");
         if (raw.value(258, 0) != 14 && raw.value(258, 0) != 12)
             throw new IOException(path + ": " + raw.value(258, 0) + " bits per sample not handled");
 
@@ -178,6 +191,23 @@ public class ArwReader implements MosaicMapper
         for (int i = 0; i < 4; i++)
             pattern[i] = colors[cfa[i]];
 
+        short[] data = new short[width * height];
+        if (compression == SONY_RAW)
+            readStrip(raw, bytes, file.order(), data, width, height, storedWidth, path);
+        else
+            readTiles(raw, bytes, data, width, height, storedWidth, path);
+        Ifd ifd0 = new Ifd(file, file.getInt(4));
+        return new ArwReader(width, height, data, blackLevel, whiteLevel, crop, pattern, whiteBalance(file),
+                ifd0.text(272), ifd0.value(274, 1), exif(file, ifd0));
+    }
+
+    /** The compression value Sony uses for both uncompressed and lossy "Compressed" ARWs. */
+    private static final int SONY_RAW = 32767;
+
+    /** Reads a Lossless Comp (L) mosaic: lossless JPEG tiles, decoded in parallel. */
+    private static void readTiles(Ifd raw, byte[] bytes, short[] data, int width, int height, int storedWidth,
+                                  String path) throws IOException
+    {
         int tileWidth = raw.value(322, 0);
         int tileHeight = raw.value(323, 0);
         int[] tileOffsets = raw.values(324);
@@ -186,7 +216,6 @@ public class ArwReader implements MosaicMapper
             throw new IOException(path + ": the mosaic is not in tiles");
         int tilesAcross = (storedWidth + tileWidth - 1) / tileWidth;
 
-        short[] data = new short[width * height];
         IntStream.range(0, tileOffsets.length).parallel().forEach(t -> {
             int left = (t % tilesAcross) * tileWidth;
             int top = (t / tilesAcross) * tileHeight;
@@ -195,9 +224,109 @@ public class ArwReader implements MosaicMapper
             decodeTile(bytes, tileOffsets[t], tileOffsets[t] + tileSizes[t], data, width, height,
                        left, top, tileWidth, tileHeight);
         });
-        Ifd ifd0 = new Ifd(file, file.getInt(4));
-        return new ArwReader(width, height, data, blackLevel, whiteLevel, crop, pattern, whiteBalance(file),
-                ifd0.text(272), ifd0.value(274, 1), exif(file, ifd0));
+    }
+
+    /**
+     * Reads a mosaic stored in one strip with compression 32767: uncompressed
+     * if the strip has two bytes a well, Sony's lossy Compressed RAW if it has one.
+     */
+    private static void readStrip(Ifd raw, byte[] bytes, ByteOrder order, short[] data, int width, int height,
+                                  int storedWidth, String path) throws IOException
+    {
+        int[] offsets = raw.values(273);   // StripOffsets
+        int[] counts = raw.values(279);    // StripByteCounts
+        if (offsets == null || counts == null || offsets.length != 1 || counts.length != 1)
+            throw new IOException(path + ": the mosaic is not in one strip");
+        long start = offsets[0] & 0xffffffffL;
+        long count = counts[0] & 0xffffffffL;
+        if (start + count > bytes.length)
+            throw new IOException(path + ": the mosaic is cut short");
+        long wells = (long) storedWidth * height;
+        if (count >= 2 * wells)
+        {
+            boolean little = order == ByteOrder.LITTLE_ENDIAN;
+            IntStream.range(0, height).parallel().forEach(y -> {
+                int at = (int) start + 2 * y * storedWidth;
+                for (int x = 0; x < width; x++, at += 2)
+                {
+                    int first = bytes[at] & 0xff, second = bytes[at + 1] & 0xff;
+                    data[y * width + x] = (short) (little ? second << 8 | first : first << 8 | second);
+                }
+            });
+        }
+        else if (count >= wells)
+        {
+            int[] curve = toneCurve(raw.values(0x7010));   // SonyToneCurve
+            IntStream.range(0, height).parallel().forEach(y ->
+                    decodeCompressedRow(bytes, (int) start + y * storedWidth, storedWidth, curve, data, y * width, width));
+        }
+        else
+            throw new IOException(path + ": the strip is too short for a " + storedWidth + " x " + height + " mosaic");
+    }
+
+    /**
+     * The tone curve of a Compressed RAW, from 11-bit stored values (doubled,
+     * so indexes 0 to 4094) to 14-bit ones: slope 1 up to the first of the four
+     * knees, then 2, 4, 8 and 16. The knees are tag 0x7010's values / 4.
+     */
+    private static int[] toneCurve(int[] knees)
+    {
+        int[] ends = {0, 0, 0, 0, 0, 4095};
+        for (int c = 0; knees != null && c < 4 && c < knees.length; c++)
+            ends[c + 1] = knees[c] >> 2 & 0xfff;
+        int[] curve = new int[4096];
+        for (int i = 0; i < curve.length; i++)
+            curve[i] = i;
+        for (int slope = 0; slope < 5; slope++)
+            for (int j = ends[slope] + 1; j <= ends[slope + 1]; j++)
+                curve[j] = Math.min(curve[j - 1] + (1 << slope), Short.MAX_VALUE);
+        return curve;
+    }
+
+    /**
+     * Decodes one row of a Compressed RAW. Each 16-byte block holds 16 wells of
+     * one colour, every other column over 32 columns; the blocks alternate
+     * between the even and the odd columns of the same 32.
+     */
+    private static void decodeCompressedRow(byte[] bytes, int start, int rowLength, int[] curve,
+                                            short[] data, int rowStart, int width)
+    {
+        int[] pixels = new int[16];
+        for (int at = start, column = 0; column < rowLength - 30; at += 16)
+        {
+            int header = littleInt(bytes, at);
+            int max = header & 0x7ff;
+            int min = header >>> 11 & 0x7ff;
+            int maxAt = header >>> 22 & 0xf;
+            int minAt = header >>> 26 & 0xf;
+            int shift = 0;
+            while (shift < 4 && 0x80 << shift <= max - min)
+                shift++;
+            for (int i = 0, bit = 30; i < 16; i++)
+            {
+                if (i == maxAt)
+                    pixels[i] = max;
+                else if (i == minAt)
+                    pixels[i] = min;
+                else
+                {
+                    int next = at + (bit >> 3) + 1;   // the last step's second byte can be past the end of the file
+                    int pair = (bytes[next - 1] & 0xff) | (next < bytes.length ? bytes[next] & 0xff : 0) << 8;
+                    pixels[i] = Math.min(((pair >> (bit & 7) & 0x7f) << shift) + min, 0x7ff);
+                    bit += 7;
+                }
+            }
+            for (int i = 0; i < 16; i++, column += 2)
+                if (column < width)
+                    data[rowStart + column] = (short) curve[pixels[i] << 1];
+            column -= (column & 1) != 0 ? 1 : 31;
+        }
+    }
+
+    /** Four bytes as a little-endian int. */
+    private static int littleInt(byte[] bytes, int at)
+    {
+        return (bytes[at] & 0xff) | (bytes[at + 1] & 0xff) << 8 | (bytes[at + 2] & 0xff) << 16 | (bytes[at + 3] & 0xff) << 24;
     }
 
     /** How the shot was taken: the EXIF directory's ISO, exposure time, f-number and focal lengths. */
