@@ -513,14 +513,24 @@ public class Demosaicer
             ViewerSupport.showError(parent, "No ARW or DNG files in " + in);
             return false;
         }
-        if (!askOptions(parent, "Convert " + files.size() + " raw files to 16-bit PNGs", null, "Choose Where..."))
+        if (!askOptions(parent, "Convert " + files.size() + " raw files to 16-bit PNGs", null, "Destination Folder..."))
             return false;
         chooser.setDialogTitle("The folder for the PNGs");
         chooser.setCurrentDirectory(in);
         chooser.setSelectedFile(in);
-        if (chooser.showDialog(parent, "Convert Here") != JFileChooser.APPROVE_OPTION)
+        if (chooser.showDialog(parent, "Destination Folder") != JFileChooser.APPROVE_OPTION)
             return false;
         File out = chooser.getSelectedFile();
+        if (out.exists() && !out.isDirectory())
+        {
+            ViewerSupport.showError(parent, out + " is a file, not a folder");
+            return false;
+        }
+        if (!out.exists() && !out.mkdirs())
+        {
+            ViewerSupport.showError(parent, "Can't make the folder " + out);
+            return false;
+        }
         int which = output;
         int existing = 0;
         for (File f : files)
