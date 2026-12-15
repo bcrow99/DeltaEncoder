@@ -108,6 +108,7 @@ public class DngDemosaic
         Map<String, String> text = new LinkedHashMap<>();
         text.put("Source", dng.model);
         text.put("Software", "DngDemosaic (DeltaEncoder)");
+        dng.exif.putText(text);
         text.put("Description", srgb ? "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied"
                 : "Camera RGB, linear, " + (dng.isMosaic() ? "demosaiced" : "linear raw (demosaiced by the camera)")
                   + "; black level subtracted" + (dng.gainMaps > 0 ? ", lens shading (GainMap) applied" : "")

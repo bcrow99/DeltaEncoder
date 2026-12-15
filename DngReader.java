@@ -91,6 +91,8 @@ public class DngReader implements MosaicMapper
      * anticlockwise; 2, 4, 5 and 7 mirrored); 1 if the file doesn't say.
      */
     public final int orientation;
+    /** How the shot was taken (ISO, exposure time, f-number, focal length; the EXIF tags, in IFD0 or the EXIF directory). */
+    public final Exif exif;
 
     // The 2 x 2 colour pattern: pattern[(y & 1) * 2 + (x & 1)] (a mosaic's; null for linear raw).
     private final ArwReader.CfaColor[] pattern;
@@ -117,6 +119,7 @@ public class DngReader implements MosaicMapper
         gainMaps = b.gainMaps;
         storage = b.storage;
         orientation = b.orientation >= 1 && b.orientation <= 8 ? b.orientation : 1;
+        exif = b.exif;
         pattern = b.pattern;
     }
 
@@ -124,6 +127,7 @@ public class DngReader implements MosaicMapper
     private static final class Builder
     {
         int width, height, whiteLevel, shift, fileWhiteLevel, matrixIlluminant, gainMaps, orientation;
+        Exif exif = Exif.NONE;
         short[] data;
         short[][] planes;
         double[] fileBlackLevels, whiteBalance, cameraFromXyz;
@@ -194,6 +198,7 @@ public class DngReader implements MosaicMapper
         b.model = ifd0.text(272);
         b.make = ifd0.text(271);
         b.orientation = (int) ifd0.value(274, 1);
+        b.exif = exif(buffer, ifd0);
         int photometric = (int) raw.value(262, 0);
         boolean mosaic = photometric == 32803;
         int samples = (int) raw.value(277, 1);
@@ -377,6 +382,21 @@ public class DngReader implements MosaicMapper
             b.matrixIlluminant = illuminant;
         }
         return new DngReader(b);
+    }
+
+    /** How the shot was taken: the EXIF tags, from IFD0 or else the EXIF directory (phones write either). */
+    private static Exif exif(ByteBuffer buffer, Ifd ifd0)
+    {
+        int at = (int) ifd0.value(34665, 0);
+        Ifd exif = at > 0 && at + 2 <= buffer.capacity() ? new Ifd(buffer, at) : null;
+        double iso = ifd0.value(34855, exif != null ? exif.value(34855, 0) : 0);
+        long[] time = ifd0.rational(33434);
+        if (time == null && exif != null)
+            time = exif.rational(33434);
+        double f = ifd0.value(33437, exif != null ? exif.value(33437, 0) : 0);
+        double focal = ifd0.value(37386, exif != null ? exif.value(37386, 0) : 0);
+        double focal35 = ifd0.value(41989, exif != null ? exif.value(41989, 0) : 0);
+        return new Exif((int) iso, time, f, focal, (int) focal35);
     }
 
     private static double[][] toMatrix(double[] v)
@@ -922,6 +942,23 @@ public class DngReader implements MosaicMapper
             return v;
         }
 
+        /** A tag's first value as a fraction {numerator, denominator} (RATIONAL or SRATIONAL), or null. */
+        long[] rational(int tag)
+        {
+            int e = entry(tag);
+            if (e < 0)
+                return null;
+            int type = file.getShort(e + 2) & 0xffff;
+            if ((type != 5 && type != 10) || file.getInt(e + 4) == 0)
+                return null;
+            int at = file.getInt(e + 8);
+            if (at < 0 || at + 8 > file.capacity())
+                return null;
+            long n = type == 5 ? file.getInt(at) & 0xffffffffL : file.getInt(at);
+            long d = type == 5 ? file.getInt(at + 4) & 0xffffffffL : file.getInt(at + 4);
+            return d == 0 ? null : new long[] {n, d};
+        }
+
         /** A tag's raw bytes (such as an opcode list), or null. */
         byte[] bytes(int tag)
         {
@@ -993,6 +1030,9 @@ public class DngReader implements MosaicMapper
         if (dng.whiteBalance != null)
             System.out.printf("white balance: red %.4f, green 1, blue %.4f%n", dng.whiteBalance[0], dng.whiteBalance[2]);
         System.out.println("orientation: " + dng.orientation);
+        java.util.Map<String, String> shot = new java.util.LinkedHashMap<>();
+        dng.exif.putText(shot);
+        System.out.println("shot: " + shot);
         if (dng.cameraFromXyz != null)
             System.out.println("colour matrix (illuminant " + dng.matrixIlluminant + "): " + java.util.Arrays.toString(dng.cameraFromXyz));
     }

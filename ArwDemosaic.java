@@ -734,6 +734,7 @@ public class ArwDemosaic
         java.util.Map<String, String> text = new java.util.LinkedHashMap<>();
         text.put("Source", arw.model);
         text.put("Software", "ArwDemosaic (DeltaEncoder)");
+        arw.exif.putText(text);
         text.put("Description", srgb ? "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied"
                 : "Camera RGB, linear, demosaiced; black level subtracted"
                   + (balance ? ", camera white balance applied" : ", no white balance applied")

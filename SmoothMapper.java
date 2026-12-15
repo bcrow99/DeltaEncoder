@@ -58,6 +58,52 @@ public class SmoothMapper
 	/** The strongest level (0: no smoothing). */
 	static final int MAX_LEVEL = 10;
 
+	/**
+	 * Levels for deep images (the 16-bit path: camera colours at their own
+	 * precision, smoothed in the square-root domain), by camera and ISO,
+	 * measured on ISO ladders: for each camera (its model, and an f-number to
+	 * tell a phone's cameras apart, 0 for any), rows of {the highest ISO the
+	 * row is for, G's bilateral and anisotropic levels, then G - R's and G -
+	 * B's (the same)}. Each row's highest ISO is halfway (geometrically)
+	 * to the next ladder step. The A7 IV's: its IsoLadder and IsoLadder3
+	 * ladders (camera colours from ArwDemosaic), the levels whose worst loss
+	 * against either ladder's own best is least, never falling as the ISO
+	 * rises.
+	 */
+	private static final Object[][] LEVELS_BY_ISO = {
+		{"ILCE-7M4", 0.0, new int[][] {
+			{141,   0, 1, 1, 0},
+			{283,   1, 1, 2, 0},
+			{566,   1, 1, 2, 1},
+			{1131,  1, 2, 2, 3},
+			{2263,  2, 2, 2, 6},
+			{4525,  2, 3, 2, 10},
+			{Integer.MAX_VALUE, 2, 4, 3, 10}}},
+	};
+
+	/**
+	 * The levels for a deep image from a camera at an ISO (LEVELS_BY_ISO),
+	 * or null if there are none for that camera.
+	 *
+	 * @param model   the camera model (a PNG's "Source" entry, such as ILCE-7M4)
+	 * @param fNumber the f-number (to tell a phone's cameras apart), 0 if unknown
+	 * @param iso     the ISO
+	 * @return {bilateral levels, anisotropic levels}, each for G, G - R and G - B; or null
+	 */
+	static int[][] levelsFor(String model, double fNumber, int iso)
+	{
+		if(model == null || iso <= 0) return null;
+		for(Object[] camera : LEVELS_BY_ISO)
+		{
+			double f = (Double) camera[1];
+			if(!camera[0].equals(model.trim()) || (f != 0 && Math.abs(f - fNumber) > 0.05)) continue;
+			for(int[] row : (int[][]) camera[2])
+				if(iso <= row[0])
+					return new int[][] {{row[1], row[3], row[3]}, {row[2], row[4], row[4]}};
+		}
+		return null;
+	}
+
 	/** The bilateral filter's window radius (5 x 5). */
 	static final int RADIUS = 2;
 

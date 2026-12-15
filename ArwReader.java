@@ -66,12 +66,14 @@ public class ArwReader implements MosaicMapper
      * anticlockwise; 2, 4, 5 and 7 mirrored); 1 if the file doesn't say.
      */
     public final int orientation;
+    /** How the shot was taken (ISO, exposure time, f-number, focal length; the EXIF tags). */
+    public final Exif exif;
 
     // The 2 x 2 colour pattern: pattern[(y & 1) * 2 + (x & 1)].
     private final CfaColor[] pattern;
 
     private ArwReader(int width, int height, short[] data, int blackLevel, int whiteLevel, int[] crop,
-                      CfaColor[] pattern, double[] whiteBalance, String model, int orientation)
+                      CfaColor[] pattern, double[] whiteBalance, String model, int orientation, Exif exif)
     {
         this.width = width;
         this.height = height;
@@ -86,6 +88,7 @@ public class ArwReader implements MosaicMapper
         this.whiteBalance = whiteBalance;
         this.model = model;
         this.orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
+        this.exif = exif;
     }
 
     /**
@@ -194,7 +197,19 @@ public class ArwReader implements MosaicMapper
         });
         Ifd ifd0 = new Ifd(file, file.getInt(4));
         return new ArwReader(width, height, data, blackLevel, whiteLevel, crop, pattern, whiteBalance(file),
-                ifd0.text(272), ifd0.value(274, 1));
+                ifd0.text(272), ifd0.value(274, 1), exif(file, ifd0));
+    }
+
+    /** How the shot was taken: the EXIF directory's ISO, exposure time, f-number and focal lengths. */
+    private static Exif exif(ByteBuffer file, Ifd ifd0)
+    {
+        int at = ifd0.value(34665, 0);   // ExifIFD
+        if (at <= 0 || at + 2 > file.capacity())
+            return Exif.NONE;
+        Ifd exif = new Ifd(file, at);
+        long[] f = exif.rational(33437), focal = exif.rational(37386);
+        return new Exif(exif.value(34855, 0), exif.rational(33434),
+                f != null ? (double) f[0] / f[1] : 0, focal != null ? (double) focal[0] / focal[1] : 0, exif.value(41989, 0));
     }
 
     // ------------------------------------------------------- white balance
@@ -336,6 +351,31 @@ public class ArwReader implements MosaicMapper
                     out.append((char) c);
                 }
             return out.toString().trim();
+        }
+
+        /**
+         * A tag's first value as a fraction (RATIONAL, or SRATIONAL),
+         * {numerator, denominator}, or null if it's absent, of another type,
+         * or has a zero denominator.
+         */
+        long[] rational(int tag)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int entry = offset + 2 + 12 * i;
+                if ((file.getShort(entry) & 0xffff) != tag)
+                    continue;
+                int type = file.getShort(entry + 2) & 0xffff;
+                if ((type != 5 && type != 10) || file.getInt(entry + 4) < 1)
+                    return null;
+                int at = file.getInt(entry + 8) - base;
+                if (at < 0 || at + 8 > file.capacity())
+                    return null;
+                long n = type == 5 ? file.getInt(at) & 0xffffffffL : file.getInt(at);
+                long d = type == 5 ? file.getInt(at + 4) & 0xffffffffL : file.getInt(at + 4);
+                return d == 0 ? null : new long[] {n, d};
+            }
+            return null;
         }
 
         /** The first value of a tag, or a default if it's absent. */
@@ -612,6 +652,9 @@ public class ArwReader implements MosaicMapper
                 + arw.colorAt(0, 1) + " " + arw.colorAt(1, 1));
         System.out.println("model: " + arw.model);
         System.out.println("orientation: " + arw.orientation);
+        java.util.Map<String, String> shot = new java.util.LinkedHashMap<>();
+        arw.exif.putText(shot);
+        System.out.println("shot: " + shot);
         if (arw.whiteBalance != null)
             System.out.printf("white balance: red %.4f, green 1, blue %.4f%n", arw.whiteBalance[0], arw.whiteBalance[2]);
         if (args.length > 1)

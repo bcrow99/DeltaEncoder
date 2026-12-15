@@ -68,7 +68,10 @@ delta type and band count works as for 8 bits. Smoothing works on them in a
 square-root domain, where the sensor's noise is about the same at every
 brightness (SmoothMapper), so a level does about what it does to an 8-bit
 image: on an A7 IV crop at ISO 100, the ISO 100 levels with 3 bits dropped
-make the file 38% the size of the lossless one. The preview shows camera colours with their white
+make the file 38% the size of the lossless one. Smoothing > Levels for the
+Camera and ISO sets the levels measured for the camera at the shot's ISO
+(SmoothMapper.levelsFor), from the PNG's text entries; so far the A7 IV's,
+from its IsoLadder and IsoLadder3 ladders. The preview shows camera colours with their white
 balance, colour matrix and sRGB curve, from the PNG's text entries. The file
 starts with a prefix (DeepImage: 'D', the depth and the PNG's profile, gamma
 and text entries), then is the usual format; 8-bit images' files are
@@ -131,6 +134,12 @@ balance, colour matrix and sRGB curve; within 0.01% of LibRaw's levels). The
 colour matrix is in a table by camera model (the A7 IV's for now).
 `java ArwDemosaic file.ARW out.png [--white-balance | --srgb]` writes a
 16-bit-per-channel PNG (linear values times 4).
+
+Both readers also give how the shot was taken (Exif: the ISO, exposure
+time, f-number and focal lengths), and the PNGs carry it as text entries
+("ISO", "Exposure time", "F-number", "Focal length", "Focal length (35 mm
+film)"): GenericWriter sets its smoothing from the camera and ISO, and the
+f-number and focal length tell a phone's cameras apart.
 
 DngReader and DngDemosaic do the same for DNG files (phones, many cameras,
 Adobe's DNG Converter), again in Java alone. DngReader reads a colour mosaic

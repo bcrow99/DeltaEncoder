@@ -315,6 +315,8 @@ public class GenericWriter
 	 * G-B's (Reset moves them).
 	 */
 	JSlider[] smooth_slider = new JSlider[6];
+	// Set while the Smoothing sliders are set together (the levels for an ISO): one apply() at the end.
+	boolean setting_levels;
 
 	/**
 	 * The smoothed image (smoothedSource), kept until the smoothing changes.
@@ -465,11 +467,41 @@ public class GenericWriter
 		{
 			int ch = c;
 			JSlider[] two = new JSlider[2];
-			java.util.function.IntConsumer[] on = {v -> { smooth_bilateral[ch] = v; apply(); }, v -> { smooth_anisotropic[ch] = v; apply(); }};
+			java.util.function.IntConsumer[] on = {v -> { smooth_bilateral[ch] = v; if(!setting_levels) apply(); },
+			                                       v -> { smooth_anisotropic[ch] = v; if(!setting_levels) apply(); }};
 			smooth_menu.add(ViewerSupport.makeSlidersDialog(frame, SmoothMapper.CHANNEL_NAMES[c], SmoothMapper.FILTER_NAMES, 0, SmoothMapper.MAX_LEVEL,
 			                                                new int[] {smooth_bilateral[c], smooth_anisotropic[c]}, on, two));
 			smooth_slider[2 * c] = two[0]; smooth_slider[2 * c + 1] = two[1];
 		}
+		// The levels measured for the camera at the shot's ISO (SmoothMapper.levelsFor),
+		// for a deep image whose PNG says which camera and ISO (ArwDemosaic's, DngDemosaic's).
+		smooth_menu.addSeparator();
+		JMenuItem iso_item = new JMenuItem("Levels for the Camera and ISO");
+		int[][] levels = (deep == null) ? null
+		               : SmoothMapper.levelsFor(deep.text.get("Source"), Exif.fNumberOf(deep.text), Exif.isoOf(deep.text));
+		if(levels == null)
+		{
+			iso_item.setEnabled(false);
+			iso_item.setToolTipText(deep == null ? "For 16-bit camera PNGs (ArwDemosaic's, DngDemosaic's)"
+			                                     : "No levels measured for this camera (or the PNG doesn't give its ISO)");
+		}
+		else
+		{
+			iso_item.setText("Levels for " + deep.text.get("Source") + " at ISO " + Exif.isoOf(deep.text));
+			iso_item.addActionListener(e ->
+			{
+				setting_levels = true;
+				for(int c = 0; c < 3; c++)
+				{
+					smooth_bilateral[c] = levels[0][c]; smooth_anisotropic[c] = levels[1][c];
+					smooth_slider[2 * c].setValue(levels[0][c]); smooth_slider[2 * c + 1].setValue(levels[1][c]);
+				}
+				setting_levels = false;
+				System.out.println("Smoothing: " + Arrays.toString(levels[0]) + " bilateral, " + Arrays.toString(levels[1]) + " anisotropic");
+				apply();
+			});
+		}
+		smooth_menu.add(iso_item);
 		quant_menu.add(smooth_menu);
 		// Error Correction (below a separator) is not a quantizing step: it blends
 		// the preview back toward the original by correction/10. Preview only;
