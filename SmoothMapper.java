@@ -68,7 +68,10 @@ public class SmoothMapper
 	 * to the next ladder step. The A7 IV's: its IsoLadder and IsoLadder3
 	 * ladders (camera colours from ArwDemosaic), the levels whose worst loss
 	 * against either ladder's own best is least, never falling as the ISO
-	 * rises.
+	 * rises. The Galaxy S24 Ultra's main camera (f/1.7) in MotionCam's DNGs
+	 * (SM-S928U): its IsoLadder4 ladder (camera colours from DngDemosaic;
+	 * three frames an ISO, under fluorescent light), the same way; and its
+	 * 5x telephoto (f/3.4), from its IsoLadder5 ladder, likewise.
 	 */
 	private static final Object[][] LEVELS_BY_ISO = {
 		{"ILCE-7M4", 0.0, new int[][] {
@@ -79,6 +82,22 @@ public class SmoothMapper
 			{2263,  2, 2, 2, 6},
 			{4525,  2, 3, 2, 10},
 			{Integer.MAX_VALUE, 2, 4, 3, 10}}},
+		{"SM-S928U", 1.7, new int[][] {
+			{70,    1, 1, 2, 6},
+			{141,   1, 2, 2, 8},
+			{281,   1, 2, 3, 9},
+			{562,   2, 2, 3, 10},
+			{1125,  4, 2, 4, 10},
+			{2251,  4, 4, 4, 10},
+			{Integer.MAX_VALUE, 4, 5, 4, 10}}},
+		{"SM-S928U", 3.4, new int[][] {
+			{70,    1, 1, 2, 5},
+			{141,   1, 2, 2, 10},
+			{281,   2, 2, 4, 10},
+			{562,   2, 4, 4, 10},
+			{1127,  4, 4, 6, 10},
+			{2253,  4, 7, 6, 10},
+			{Integer.MAX_VALUE, 4, 10, 6, 10}}},
 	};
 
 	/**

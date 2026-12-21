@@ -71,7 +71,9 @@ image: on an A7 IV crop at ISO 100, the ISO 100 levels with 3 bits dropped
 make the file 38% the size of the lossless one. Smoothing > Levels for the
 Camera and ISO sets the levels measured for the camera at the shot's ISO
 (SmoothMapper.levelsFor), from the PNG's text entries; so far the A7 IV's,
-from its IsoLadder and IsoLadder3 ladders. The preview shows camera colours with their white
+from its IsoLadder and IsoLadder3 ladders, and the Galaxy S24 Ultra's main
+camera (f/1.7) and 5x telephoto (f/3.4) in MotionCam's DNGs, from its
+IsoLadder4 and IsoLadder5 ladders. The preview shows camera colours with their white
 balance, colour matrix and sRGB curve, from the PNG's text entries. The file
 starts with a prefix (DeepImage: 'D', the depth and the PNG's profile, gamma
 and text entries), then is the usual format; 8-bit images' files are
@@ -141,7 +143,12 @@ Both readers also give how the shot was taken (Exif: the ISO, exposure
 time, f-number and focal lengths), and the PNGs carry it as text entries
 ("ISO", "Exposure time", "F-number", "Focal length", "Focal length (35 mm
 film)"): GenericWriter sets its smoothing from the camera and ISO, and the
-f-number and focal length tell a phone's cameras apart.
+f-number and focal length tell a phone's cameras apart. MotionCam writes a
+phone camera's focal length in 35 mm film terms as its focal length, and no
+35 mm figure; for the phones DngReader knows (so far the Galaxy S24 Ultra's
+four cameras, told apart by their f-numbers), both are put right, as the
+phone's own camera app writes them, and the PNG's "DNG focal length" entry
+keeps the figure as written.
 
 DngReader and DngDemosaic do the same for DNG files (phones, many cameras,
 Adobe's DNG Converter), again in Java alone. DngReader reads a colour mosaic

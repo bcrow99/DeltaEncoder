@@ -125,6 +125,9 @@ public class DngDemosaic
         text.put("DNG levels", "black " + black + ", white " + dng.fileWhiteLevel + "; camera value = (DNG value - black)"
                 + (dng.gainMaps > 0 ? " x gain" : "") + " x " + (1 << dng.shift));
         text.put("DNG storage", dng.storage + (dng.isMosaic() ? ", colour mosaic" : ", linear raw"));
+        if (dng.focalLengthWritten > 0)
+            text.put("DNG focal length", Exif.decimal(dng.focalLengthWritten)
+                    + " mm as written: the 35 mm film figure (the focal lengths here are the lens's own and in 35 mm terms)");
         if (dng.whiteBalance != null)
             text.put("Camera white balance", String.format(Locale.ROOT, "%.6f %.6f %.6f",
                     dng.whiteBalance[0], dng.whiteBalance[1], dng.whiteBalance[2]));
