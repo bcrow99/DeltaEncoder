@@ -127,10 +127,10 @@ public class LeastSquaresCoder
 				raster.getSamples(0, 0, width, height, c, pixels[c]);
 
 			// ---- Encode ------------------------------------------------------
-			long start = System.nanoTime();
-			byte[] coded = encode(pixels, width, height, channels, bits, radius);
+			long   start         = System.nanoTime();
+			byte[] coded         = encode(pixels, width, height, channels, bits, radius);
 			double encodeSeconds = (System.nanoTime() - start) / 1e9;
-			long pngBytes = new File(args[1]).length();
+			long   pngBytes      = new File(args[1]).length();
 			System.out.println(String.format("%s: %d x %d, %d channel(s), %d bits; %,d bytes as PNG, %,d coded "
 			                                 + "(%.3f bits a sample, %.1f%% of the PNG), radius %d, %.1f s",
 			                                 args[1], width, height, channels, bits, pngBytes,
@@ -149,9 +149,9 @@ public class LeastSquaresCoder
 
 			// ---- Test: decode it again and compare --------------------------
 			start = System.nanoTime();
-			int[][] decoded = decode(coded);
-			double decodeSeconds = (System.nanoTime() - start) / 1e9;
-			long different = 0;
+			int[][] decoded       = decode(coded);
+			double  decodeSeconds = (System.nanoTime() - start) / 1e9;
+			long    different     = 0;
 			for(int c = 0; c < channels; c++)
 				for(int k = 0; k < width * height; k++)
 					if(decoded[c][k] != pixels[c][k]) different++;
@@ -169,10 +169,10 @@ public class LeastSquaresCoder
 				System.out.println("Usage: java LeastSquaresCoder decode in.lsq out.png");
 				return;
 			}
-			byte[] coded = Files.readAllBytes(new File(args[1]).toPath());
-			long start = System.nanoTime();
-			int[][] pixels = decode(coded);
-			double seconds = (System.nanoTime() - start) / 1e9;
+			byte[]  coded   = Files.readAllBytes(new File(args[1]).toPath());
+			long    start   = System.nanoTime();
+			int[][] pixels  = decode(coded);
+			double  seconds = (System.nanoTime() - start) / 1e9;
 
 			// The size and depth are in the header (see encode).
 			DataInputStream header = new DataInputStream(new java.io.ByteArrayInputStream(coded));
@@ -260,8 +260,8 @@ public class LeastSquaresCoder
 			pixels = shifted;
 		}
 
-		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-		DataOutputStream header = new DataOutputStream(bytes);
+		ByteArrayOutputStream bytes  = new ByteArrayOutputStream();
+		DataOutputStream      header = new DataOutputStream(bytes);
 		header.writeInt(0x4C535131);   // "LSQ1"
 		header.writeInt(width);
 		header.writeInt(height);
@@ -271,19 +271,19 @@ public class LeastSquaresCoder
 		header.writeByte(shift);
 		header.flush();
 
-		int max = ((1 << bits) - 1) >> shift;
+		int     max    = ((1 << bits) - 1) >> shift;
 		int[][] errors = new int[channels][width * height];
 
 		// The adaptive tables: for each channel and context, counts for the
 		// sizes, and counts for the sign. Every count starts at 1.
 		int[][][] sizeCount = new int[channels][CONTEXTS][SIZES];
-		int[][] sizeTotal = new int[channels][CONTEXTS];
+		int[][]   sizeTotal = new int[channels][CONTEXTS];
 		int[][][] signCount = new int[channels][CONTEXTS][2];
 		for(int c = 0; c < channels; c++)
 			for(int x = 0; x < CONTEXTS; x++)
 			{
 				java.util.Arrays.fill(sizeCount[c][x], 1);
-				sizeTotal[c][x] = SIZES;
+				sizeTotal[c][x]    = SIZES;
 				signCount[c][x][0] = signCount[c][x][1] = 1;
 			}
 
@@ -293,9 +293,9 @@ public class LeastSquaresCoder
 		int outByte = 0, outBits = 0;
 
 		// The least-squares fit's working space (see predict).
-		int features = 7 + 3 * (channels - 1);
-		double[][] a = new double[features][features + 1];
-		double[] f = new double[features];
+		int        features = 7 + 3 * (channels - 1);
+		double[][] a        = new double[features][features + 1];
+		double[]   f        = new double[features];
 
 		for(int y = 0; y < height; y++)
 			for(int x = 0; x < width; x++)
@@ -305,7 +305,7 @@ public class LeastSquaresCoder
 				{
 					// ---- Predict, and the error -----------------------------
 					int prediction = predict(pixels, c, x, y, width, max, radius, a, f);
-					int error = pixels[c][k] - prediction;
+					int error      = pixels[c][k] - prediction;
 					errors[c][k] = error;
 
 					// ---- The context: how large the neighbours' errors were ----
@@ -313,7 +313,7 @@ public class LeastSquaresCoder
 
 					// ---- What to code: the size, the sign, the lower bits ----
 					int magnitude = Math.abs(error);
-					int size = 32 - Integer.numberOfLeadingZeros(magnitude);   // 0 for 0
+					int size      = 32 - Integer.numberOfLeadingZeros(magnitude);   // 0 for 0
 
 					// The symbols, as (start, end, total) of their share of the
 					// range: the size, then the sign, then the lower bits.
@@ -329,7 +329,7 @@ public class LeastSquaresCoder
 							int[] count = sizeCount[c][context];
 							from = 0;
 							for(int i = 0; i < size; i++) from += count[i];
-							to = from + count[size];
+							to    = from + count[size];
 							total = sizeTotal[c][context];
 						}
 						else if(s == 1)
@@ -338,27 +338,27 @@ public class LeastSquaresCoder
 							if(error > 0)
 							{
 								from = 0;          // + is the first share
-								to = count[0];
+								to   = count[0];
 							}
 							else
 							{
 								from = count[0];   // - is the second
-								to = count[0] + count[1];
+								to   = count[0] + count[1];
 							}
 							total = count[0] + count[1];
 						}
 						else
 						{
 							int bit = (magnitude >> (size - s)) & 1;   // from just below the top bit down
-							from = bit;
-							to = bit + 1;
+							from  = bit;
+							to    = bit + 1;
 							total = 2;
 						}
 
 						// ---- The arithmetic coder: narrow the range, send settled bits ----
 						long range = high - low + 1;
 						high = low + range * to / total - 1;
-						low = low + range * from / total;
+						low  = low + range * from / total;
 						while(true)
 						{
 							int out;
@@ -366,18 +366,18 @@ public class LeastSquaresCoder
 								out = 0;
 							else if(low >= HALF)
 							{
-								out = 1;
-								low -= HALF;
+								out   = 1;
+								low  -= HALF;
 								high -= HALF;
 							}
 							else if(low >= QUARTER && high < THREE_QUARTERS)
 							{
 								// Straddling the middle: the next bit isn't known yet.
 								pending++;
-								low -= QUARTER;
+								low  -= QUARTER;
 								high -= QUARTER;
-								low = 2 * low;
-								high = 2 * high + 1;
+								low   = 2 * low;
+								high  = 2 * high + 1;
 								continue;
 							}
 							else
@@ -400,21 +400,21 @@ public class LeastSquaresCoder
 								}
 							}
 							pending = 0;
-							low = 2 * low;
-							high = 2 * high + 1;
+							low     = 2 * low;
+							high    = 2 * high + 1;
 						}
 					}
 
 					// ---- Learn: the tables count what was coded ---------------
 					int[] count = sizeCount[c][context];
-					count[size] += 32;
+					count[size]           += 32;
 					sizeTotal[c][context] += 32;
 					if(sizeTotal[c][context] > LIMIT)
 					{
 						sizeTotal[c][context] = 0;
 						for(int i = 0; i < SIZES; i++)
 						{
-							count[i] = (count[i] + 1) / 2;
+							count[i]               = (count[i] + 1) / 2;
 							sizeTotal[c][context] += count[i];
 						}
 					}
@@ -475,18 +475,18 @@ public class LeastSquaresCoder
 		int channels = header.readByte(), bits = header.readByte(), radius = header.readByte(), shift = header.readByte();
 		int at = 16;   // where the coder's bits start
 
-		int max = ((1 << bits) - 1) >> shift;
+		int     max    = ((1 << bits) - 1) >> shift;
 		int[][] pixels = new int[channels][width * height];
 		int[][] errors = new int[channels][width * height];
 
 		int[][][] sizeCount = new int[channels][CONTEXTS][SIZES];
-		int[][] sizeTotal = new int[channels][CONTEXTS];
+		int[][]   sizeTotal = new int[channels][CONTEXTS];
 		int[][][] signCount = new int[channels][CONTEXTS][2];
 		for(int c = 0; c < channels; c++)
 			for(int x = 0; x < CONTEXTS; x++)
 			{
 				java.util.Arrays.fill(sizeCount[c][x], 1);
-				sizeTotal[c][x] = SIZES;
+				sizeTotal[c][x]    = SIZES;
 				signCount[c][x][0] = signCount[c][x][1] = 1;
 			}
 
@@ -504,9 +504,9 @@ public class LeastSquaresCoder
 			value = (value << 1) | bit;
 		}
 
-		int features = 7 + 3 * (channels - 1);
-		double[][] a = new double[features][features + 1];
-		double[] f = new double[features];
+		int        features = 7 + 3 * (channels - 1);
+		double[][] a        = new double[features][features + 1];
+		double[]   f        = new double[features];
 
 		for(int y = 0; y < height; y++)
 			for(int x = 0; x < width; x++)
@@ -515,7 +515,7 @@ public class LeastSquaresCoder
 				for(int c = 0; c < channels; c++)
 				{
 					int prediction = predict(pixels, c, x, y, width, max, radius, a, f);
-					int context = context(errors[c], x, y, width);
+					int context    = context(errors[c], x, y, width);
 
 					// ---- Read the symbols: the size first; it says how many follow ----
 					int size = 0, sign = 0, magnitude = 0;
@@ -528,7 +528,7 @@ public class LeastSquaresCoder
 						else total = 2;
 
 						// Where value falls in the range, in the table's counts.
-						long range = high - low + 1;
+						long range  = high - low + 1;
 						long target = ((value - low + 1) * total - 1) / range;
 
 						long from, to;
@@ -545,8 +545,8 @@ public class LeastSquaresCoder
 							to = from + count[size];
 							if(size > 0)
 							{
-								symbols = 1 + 1 + (size - 1);   // then the sign and the lower bits
-								magnitude = 1;                  // the top bit, which wasn't sent
+								symbols   = 1 + 1 + (size - 1);   // then the sign and the lower bits
+								magnitude = 1;                    // the top bit, which wasn't sent
 							}
 						}
 						else if(s == 1)
@@ -556,26 +556,26 @@ public class LeastSquaresCoder
 							{
 								sign = 0;   // +
 								from = 0;
-								to = count[0];
+								to   = count[0];
 							}
 							else
 							{
 								sign = 1;   // -
 								from = count[0];
-								to = count[0] + count[1];
+								to   = count[0] + count[1];
 							}
 						}
 						else
 						{
 							int bit = (int) target;
 							magnitude = (magnitude << 1) | bit;
-							from = bit;
-							to = bit + 1;
+							from      = bit;
+							to        = bit + 1;
 						}
 
 						// ---- The same narrowing as the encoder's, reading bits in ----
 						high = low + range * to / total - 1;
-						low = low + range * from / total;
+						low  = low + range * from / total;
 						while(true)
 						{
 							if(high < HALF)
@@ -584,19 +584,19 @@ public class LeastSquaresCoder
 							}
 							else if(low >= HALF)
 							{
-								low -= HALF;
-								high -= HALF;
+								low   -= HALF;
+								high  -= HALF;
 								value -= HALF;
 							}
 							else if(low >= QUARTER && high < THREE_QUARTERS)
 							{
-								low -= QUARTER;
-								high -= QUARTER;
+								low   -= QUARTER;
+								high  -= QUARTER;
 								value -= QUARTER;
 							}
 							else
 								break;
-							low = 2 * low;
+							low  = 2 * low;
 							high = 2 * high + 1;
 							int byteAt = at + inBit / 8, place = 7 - inBit % 8;
 							int bit = 0;
@@ -615,14 +615,14 @@ public class LeastSquaresCoder
 
 					// ---- Learn, as the encoder did ----------------------------
 					int[] count = sizeCount[c][context];
-					count[size] += 32;
+					count[size]           += 32;
 					sizeTotal[c][context] += 32;
 					if(sizeTotal[c][context] > LIMIT)
 					{
 						sizeTotal[c][context] = 0;
 						for(int i = 0; i < SIZES; i++)
 						{
-							count[i] = (count[i] + 1) / 2;
+							count[i]               = (count[i] + 1) / 2;
 							sizeTotal[c][context] += count[i];
 						}
 					}
@@ -651,7 +651,7 @@ public class LeastSquaresCoder
 	 */
 	static int context(int[] errors, int x, int y, int width)
 	{
-		int k = y * width + x;
+		int k   = y * width + x;
 		int sum = 0;
 		if(x > 0) sum += 2 * Math.abs(errors[k - 1]);
 		if(y > 0) sum += 2 * Math.abs(errors[k - width]);
@@ -678,7 +678,7 @@ public class LeastSquaresCoder
 	static int predict(int[][] pixels, int c, int x, int y, int width, int max, int radius, double[][] a, double[] f)
 	{
 		int[] v = pixels[c];
-		int k = y * width + x;
+		int   k = y * width + x;
 
 		// ---- Near the edges: the median predictor (as JPEG-LS), or simpler ----
 		if(y < 2 || x < 2 || x > width - 3)
@@ -784,7 +784,7 @@ public class LeastSquaresCoder
 			if(Math.abs(a[best][col]) < 1e-9)
 				return median;
 			double[] swap = a[col];
-			a[col] = a[best];
+			a[col]  = a[best];
 			a[best] = swap;
 			for(int row = col + 1; row < features; row++)
 			{
@@ -795,15 +795,15 @@ public class LeastSquaresCoder
 			}
 		}
 		// Back-substitution, and the prediction as it goes: weight i times feature i.
-		double prediction = 0;
-		double[] weight = new double[features];
+		double   prediction = 0;
+		double[] weight     = new double[features];
 		for(int row = features - 1; row >= 0; row--)
 		{
 			double sum = a[row][features];
 			for(int jj = row + 1; jj < features; jj++)
 				sum -= a[row][jj] * weight[jj];
-			weight[row] = sum / a[row][row];
-			prediction += weight[row] * f[row];
+			weight[row]  = sum / a[row][row];
+			prediction  += weight[row] * f[row];
 		}
 		if(Double.isNaN(prediction))
 			return median;

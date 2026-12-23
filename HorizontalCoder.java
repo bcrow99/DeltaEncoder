@@ -116,7 +116,7 @@ public class HorizontalCoder
 	// For the trace's "real" interval: the bits sent so far, as a fraction
 	// 0.b1 b2 b3 ... (exactly, in decimal), and how many there are.
 	static BigDecimal sentValue = BigDecimal.ZERO;
-	static int sentCount = 0;
+	static int        sentCount = 0;
 
 	/**
 	 * Encodes, decodes, tests or traces (see the class's comment).
@@ -143,13 +143,13 @@ public class HorizontalCoder
 				System.out.println("Usage: java HorizontalCoder decode in.hz out.png");
 				return;
 			}
-			byte[] coded = Files.readAllBytes(new File(args[1]).toPath());
+			byte[]          coded  = Files.readAllBytes(new File(args[1]).toPath());
 			DataInputStream header = new DataInputStream(new ByteArrayInputStream(coded));
 			header.readInt();
 			int width = header.readInt(), height = header.readInt(), channels = header.readByte(), bits = header.readByte();
-			long start = System.nanoTime();
-			int[][] pixels = decode(coded);
-			double seconds = (System.nanoTime() - start) / 1e9;
+			long    start   = System.nanoTime();
+			int[][] pixels  = decode(coded);
+			double  seconds = (System.nanoTime() - start) / 1e9;
 
 			// ---- Write the PNG ------------------------------------------------------
 			BufferedImage image;
@@ -239,10 +239,10 @@ public class HorizontalCoder
 		}
 
 		// ---- Encode -----------------------------------------------------------------
-		long start = System.nanoTime();
-		byte[] coded = encode(pixels, width, height, channels, bits);
+		long   start         = System.nanoTime();
+		byte[] coded         = encode(pixels, width, height, channels, bits);
 		double encodeSeconds = (System.nanoTime() - start) / 1e9;
-		long pngBytes = new File(args[1]).length();
+		long   pngBytes      = new File(args[1]).length();
 		System.out.println(String.format("%s: %d x %d, %d channel(s), %d bits; %,d bytes as PNG, %,d coded "
 		                                 + "(%.3f bits a sample, %.1f%% of the PNG), %.2f s",
 		                                 args[1], width, height, channels, bits, pngBytes,
@@ -262,9 +262,9 @@ public class HorizontalCoder
 
 		// ---- Test: decode and compare -------------------------------------------------
 		start = System.nanoTime();
-		int[][] decoded = decode(coded);
-		double decodeSeconds = (System.nanoTime() - start) / 1e9;
-		long different = 0;
+		int[][] decoded       = decode(coded);
+		double  decodeSeconds = (System.nanoTime() - start) / 1e9;
+		long    different     = 0;
 		for(int c = 0; c < channels; c++)
 			for(int k = 0; k < width * height; k++)
 				if(decoded[c][k] != pixels[c][k]) different++;
@@ -292,17 +292,17 @@ public class HorizontalCoder
 		// The tables: for each channel, counts for the sizes and for the
 		// signs, every count starting at 1 (so nothing is impossible).
 		int[][] sizeCount = new int[channels][SIZES];
-		int[] sizeTotal = new int[channels];
+		int[]   sizeTotal = new int[channels];
 		int[][] signCount = new int[channels][2];
 		for(int c = 0; c < channels; c++)
 		{
 			java.util.Arrays.fill(sizeCount[c], 1);
-			sizeTotal[c] = SIZES;
+			sizeTotal[c]    = SIZES;
 			signCount[c][0] = signCount[c][1] = 1;
 		}
 
-		low = 0;
-		high = TOP;
+		low     = 0;
+		high    = TOP;
 		pending = 0;
 		outByte = 0;
 		outBits = 0;
@@ -322,16 +322,16 @@ public class HorizontalCoder
 						prediction = v[k - width];      // the first in a row: the pixel above
 					else
 						prediction = 1 << (bits - 1);   // the very first: the middle value
-					int error = v[k] - prediction;
+					int error     = v[k] - prediction;
 					int magnitude = Math.abs(error);
-					int size = 32 - Integer.numberOfLeadingZeros(magnitude);   // 0 for 0
+					int size      = 32 - Integer.numberOfLeadingZeros(magnitude);   // 0 for 0
 					if(traceLeft > 0)
 						System.out.println(String.format("pixel (%d, %d) channel %d: value %d, predicted %d, error %d, size %d",
 						                                 x, y, c, v[k], prediction, error, size));
 
 					// ---- The size: its share of the table ---------------------------
 					int[] count = sizeCount[c];
-					int from = 0;
+					int   from  = 0;
 					for(int i = 0; i < size; i++)
 						from += count[i];
 					encodeSymbol(from, from + count[size], sizeTotal[c], "size " + size);
@@ -354,14 +354,14 @@ public class HorizontalCoder
 					}
 
 					// ---- Learn ----------------------------------------------------------
-					count[size] += STEP;
+					count[size]  += STEP;
 					sizeTotal[c] += STEP;
 					if(sizeTotal[c] > LIMIT)
 					{
 						sizeTotal[c] = 0;
 						for(int i = 0; i < SIZES; i++)
 						{
-							count[i] = (count[i] + 1) / 2;
+							count[i]      = (count[i] + 1) / 2;
 							sizeTotal[c] += count[i];
 						}
 					}
@@ -401,7 +401,7 @@ public class HorizontalCoder
 		long range = high - low + 1;
 		long oldLow = low, oldHigh = high;
 		high = low + range * to / total - 1;
-		low = low + range * from / total;
+		low  = low + range * from / total;
 		String sent = "";
 		while(true)
 		{
@@ -414,7 +414,7 @@ public class HorizontalCoder
 			{
 				// All in the upper half: the next bit is 1.
 				sent += sendBit(1);
-				low -= HALF;
+				low  -= HALF;
 				high -= HALF;
 			}
 			else if(low >= QUARTER && high < THREE_QUARTERS)
@@ -423,12 +423,12 @@ public class HorizontalCoder
 				// will be the opposite of it. Count it, and double about the middle.
 				pending++;
 				sent += "?";
-				low -= QUARTER;
+				low  -= QUARTER;
 				high -= QUARTER;
 			}
 			else
 				break;
-			low = 2 * low;
+			low  = 2 * low;
 			high = 2 * high + 1;
 		}
 		if(traceLeft > 0)
@@ -444,16 +444,16 @@ public class HorizontalCoder
 			// is to within 2^-sentCount; low .. high is the part of that
 			// window it covers, doubled about the middle once for each pending
 			// bit, so a pending step is undone by halving about the middle.
-			int n = sentCount;
-			BigDecimal window = power(n);                        // 2^-n, the window's length
-			BigDecimal u = new BigDecimal(low).multiply(power(32));   // low as a fraction of the 32-bit range
-			BigDecimal half = new BigDecimal("0.5");
-			BigDecimal w = half.add(u.subtract(half).multiply(power(pending)));   // where it starts in the window
-			BigDecimal start = sentValue.add(w.multiply(window));
-			long width = high - low + 1;
-			double length = Math.scalb((double) width, -(32 + n + pending));
-			double bitsSoFar = -Math.log(length) / Math.log(2);
-			int digits = (int) Math.ceil(bitsSoFar * 0.30103) + 4;   // enough decimals to show the length's first few digits
+			int        n         = sentCount;
+			BigDecimal window    = power(n);                                              // 2^-n, the window's length
+			BigDecimal u         = new BigDecimal(low).multiply(power(32));               // low as a fraction of the 32-bit range
+			BigDecimal half      = new BigDecimal("0.5");
+			BigDecimal w         = half.add(u.subtract(half).multiply(power(pending)));   // where it starts in the window
+			BigDecimal start     = sentValue.add(w.multiply(window));
+			long       width     = high - low + 1;
+			double     length    = Math.scalb((double) width, -(32 + n + pending));
+			double     bitsSoFar = -Math.log(length) / Math.log(2);
+			int        digits    = (int) Math.ceil(bitsSoFar * 0.30103) + 4;              // enough decimals to show the length's first few digits
 			System.out.println(String.format("             real interval: start %s, length %.4g   (%.2f bits so far)",
 			                                 start.setScale(digits, RoundingMode.DOWN).toPlainString(), length, bitsSoFar));
 		}
@@ -514,20 +514,20 @@ public class HorizontalCoder
 		int[][] pixels = new int[channels][width * height];
 
 		int[][] sizeCount = new int[channels][SIZES];
-		int[] sizeTotal = new int[channels];
+		int[]   sizeTotal = new int[channels];
 		int[][] signCount = new int[channels][2];
 		for(int c = 0; c < channels; c++)
 		{
 			java.util.Arrays.fill(sizeCount[c], 1);
-			sizeTotal[c] = SIZES;
+			sizeTotal[c]    = SIZES;
 			signCount[c][0] = signCount[c][1] = 1;
 		}
 
 		// The code starts after the 14-byte header; the first 32 bits go into value.
-		in = coded;
+		in    = coded;
 		inBit = 14 * 8;
-		low = 0;
-		high = TOP;
+		low   = 0;
+		high  = TOP;
 		value = 0;
 		for(int i = 0; i < 32; i++)
 			value = (value << 1) | readBit();
@@ -549,8 +549,8 @@ public class HorizontalCoder
 						prediction = 1 << (bits - 1);
 
 					// ---- The size: which share value is in ---------------------------
-					int[] count = sizeCount[c];
-					long target = decodeTarget(sizeTotal[c]);
+					int[] count  = sizeCount[c];
+					long  target = decodeTarget(sizeTotal[c]);
 					int size = 0, from = 0;
 					while(from + count[size] <= target)
 					{
@@ -589,14 +589,14 @@ public class HorizontalCoder
 					v[k] = prediction + error;
 
 					// ---- Learn, as the encoder did -------------------------------------
-					count[size] += STEP;
+					count[size]  += STEP;
 					sizeTotal[c] += STEP;
 					if(sizeTotal[c] > LIMIT)
 					{
 						sizeTotal[c] = 0;
 						for(int i = 0; i < SIZES; i++)
 						{
-							count[i] = (count[i] + 1) / 2;
+							count[i]      = (count[i] + 1) / 2;
 							sizeTotal[c] += count[i];
 						}
 					}
@@ -636,7 +636,7 @@ public class HorizontalCoder
 	{
 		long range = high - low + 1;
 		high = low + range * to / total - 1;
-		low = low + range * from / total;
+		low  = low + range * from / total;
 		while(true)
 		{
 			if(high < HALF)
@@ -645,20 +645,20 @@ public class HorizontalCoder
 			}
 			else if(low >= HALF)
 			{
-				low -= HALF;
-				high -= HALF;
+				low   -= HALF;
+				high  -= HALF;
 				value -= HALF;
 			}
 			else if(low >= QUARTER && high < THREE_QUARTERS)
 			{
-				low -= QUARTER;
-				high -= QUARTER;
+				low   -= QUARTER;
+				high  -= QUARTER;
 				value -= QUARTER;
 			}
 			else
 				break;
-			low = 2 * low;
-			high = 2 * high + 1;
+			low   = 2 * low;
+			high  = 2 * high + 1;
 			value = 2 * value + readBit();
 		}
 	}
@@ -666,8 +666,8 @@ public class HorizontalCoder
 	/** The next bit of the code (0s past its end). */
 	static int readBit()
 	{
-		int at = inBit / 8;            // which byte
-		int place = 7 - inBit % 8;     // which bit of it, from the top
+		int at    = inBit / 8;       // which byte
+		int place = 7 - inBit % 8;   // which bit of it, from the top
 		inBit++;
 		if(at >= in.length)
 			return 0;
