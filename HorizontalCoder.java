@@ -7,6 +7,9 @@ import java.awt.image.IndexColorModel;
 import java.awt.image.Raster;
 import java.awt.image.WritableRaster;
 import java.io.ByteArrayInputStream;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -69,6 +72,12 @@ import javax.imageio.ImageIO;
  * the middle, and sends the pending bits once the next bit is known. This is
  * Witten, Neal and Cleary's coder (1987).
  * <p>
+ * The trace shows each step: the symbol's share, the interval before and
+ * after (in the coder's 32-bit numbers, after the doubling), and the bits
+ * sent, a "?" for each pending bit; and the same interval as a part of 0 to 1,
+ * the whole message's: its start and length, and how many bits the message
+ * has needed so far (minus log2 of the length).
+ * <p>
  * The decoder reads the code 32 bits at a time into "value", sees which
  * symbol's share it falls in, and narrows and doubles exactly as the encoder
  * did, reading a new bit each time the encoder sent one.
@@ -104,6 +113,10 @@ public class HorizontalCoder
 
 	// ---- Tracing (java HorizontalCoder trace) -----------------------------------
 	static int traceLeft = 0;        // how many more symbols to print
+	// For the trace's "real" interval: the bits sent so far, as a fraction
+	// 0.b1 b2 b3 ... (exactly, in decimal), and how many there are.
+	static BigDecimal sentValue = BigDecimal.ZERO;
+	static int sentCount = 0;
 
 	/**
 	 * Encodes, decodes, tests or traces (see the class's comment).
@@ -140,23 +153,40 @@ public class HorizontalCoder
 
 			// ---- Write the PNG ------------------------------------------------------
 			BufferedImage image;
-			if(bits == 8 && channels != 2)
-				image = new BufferedImage(width, height, channels == 1 ? BufferedImage.TYPE_BYTE_GRAY
-				                          : channels == 3 ? BufferedImage.TYPE_3BYTE_BGR : BufferedImage.TYPE_4BYTE_ABGR);
+			if(bits == 8 && channels == 1)
+				image = new BufferedImage(width, height, BufferedImage.TYPE_BYTE_GRAY);
+			else if(bits == 8 && channels == 3)
+				image = new BufferedImage(width, height, BufferedImage.TYPE_3BYTE_BGR);
+			else if(bits == 8 && channels == 4)
+				image = new BufferedImage(width, height, BufferedImage.TYPE_4BYTE_ABGR);
 			else
 			{
-				boolean grey = channels <= 2, alpha = channels == 2 || channels == 4;
-				ComponentColorModel model = new ComponentColorModel(ColorSpace.getInstance(grey ? ColorSpace.CS_GRAY : ColorSpace.CS_sRGB),
-				                                                    alpha, false, alpha ? Transparency.TRANSLUCENT : Transparency.OPAQUE,
-				                                                    bits == 8 ? DataBuffer.TYPE_BYTE : DataBuffer.TYPE_USHORT);
+				// 16 bits, or grey and alpha: Java has no ready-made type, so build one.
+				ColorSpace space;
+				if(channels <= 2)
+					space = ColorSpace.getInstance(ColorSpace.CS_GRAY);
+				else
+					space = ColorSpace.getInstance(ColorSpace.CS_sRGB);
+				boolean alpha = channels == 2 || channels == 4;
+				int transparency;
+				if(alpha)
+					transparency = Transparency.TRANSLUCENT;
+				else
+					transparency = Transparency.OPAQUE;
+				int sampleType;
+				if(bits == 8)
+					sampleType = DataBuffer.TYPE_BYTE;
+				else
+					sampleType = DataBuffer.TYPE_USHORT;
+				ComponentColorModel model = new ComponentColorModel(space, alpha, false, transparency, sampleType);
 				image = new BufferedImage(model, model.createCompatibleWritableRaster(width, height), false, null);
 			}
 			WritableRaster raster = image.getRaster();
 			for(int c = 0; c < channels; c++)
 				raster.setSamples(0, 0, width, height, c, pixels[c]);
 			ImageIO.write(image, "png", new File(args[2]));
-			System.out.println(String.format("%s: %d x %d, %d channel%s, %d bits, decoded in %.2f s; wrote %s",
-			                                 args[1], width, height, channels, channels == 1 ? "" : "s", bits, seconds, args[2]));
+			System.out.println(String.format("%s: %d x %d, %d channel(s), %d bits, decoded in %.2f s; wrote %s",
+			                                 args[1], width, height, channels, bits, seconds, args[2]));
 			return;
 		}
 
@@ -181,9 +211,11 @@ public class HorizontalCoder
 		if(image.getColorModel() instanceof IndexColorModel)
 		{
 			// A palette image: code its colours, not its palette indexes.
-			boolean alpha = image.getColorModel().hasAlpha();
-			BufferedImage rgb = new BufferedImage(image.getWidth(), image.getHeight(),
-			                                      alpha ? BufferedImage.TYPE_4BYTE_ABGR : BufferedImage.TYPE_3BYTE_BGR);
+			BufferedImage rgb;
+			if(image.getColorModel().hasAlpha())
+				rgb = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_4BYTE_ABGR);
+			else
+				rgb = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_3BYTE_BGR);
 			rgb.getGraphics().drawImage(image, 0, 0, null);
 			image = rgb;
 		}
@@ -200,16 +232,20 @@ public class HorizontalCoder
 			raster.getSamples(0, 0, width, height, c, pixels[c]);
 
 		if(command.equals("trace"))
-			traceLeft = args.length > 2 ? Integer.parseInt(args[2]) : 30;
+		{
+			traceLeft = 30;
+			if(args.length > 2)
+				traceLeft = Integer.parseInt(args[2]);
+		}
 
 		// ---- Encode -----------------------------------------------------------------
 		long start = System.nanoTime();
 		byte[] coded = encode(pixels, width, height, channels, bits);
 		double encodeSeconds = (System.nanoTime() - start) / 1e9;
 		long pngBytes = new File(args[1]).length();
-		System.out.println(String.format("%s: %d x %d, %d channel%s, %d bits; %,d bytes as PNG, %,d coded "
+		System.out.println(String.format("%s: %d x %d, %d channel(s), %d bits; %,d bytes as PNG, %,d coded "
 		                                 + "(%.3f bits a sample, %.1f%% of the PNG), %.2f s",
-		                                 args[1], width, height, channels, channels == 1 ? "" : "s", bits, pngBytes,
+		                                 args[1], width, height, channels, bits, pngBytes,
 		                                 coded.length, 8.0 * coded.length / ((double) width * height * channels),
 		                                 100.0 * coded.length / pngBytes, encodeSeconds));
 		if(command.equals("trace"))
@@ -232,8 +268,10 @@ public class HorizontalCoder
 		for(int c = 0; c < channels; c++)
 			for(int k = 0; k < width * height; k++)
 				if(decoded[c][k] != pixels[c][k]) different++;
-		System.out.println(String.format("Decoded in %.2f s: %s", decodeSeconds,
-		                                 different == 0 ? "every sample the same." : String.format("%,d samples DIFFERENT.", different)));
+		if(different == 0)
+			System.out.println(String.format("Decoded in %.2f s: every sample the same.", decodeSeconds));
+		else
+			System.out.println(String.format("Decoded in %.2f s: %,d samples DIFFERENT.", decodeSeconds, different));
 	}
 
 	/**
@@ -277,7 +315,13 @@ public class HorizontalCoder
 				{
 					// ---- Predict: the pixel to the left ----------------------------
 					int[] v = pixels[c];
-					int prediction = x > 0 ? v[k - 1] : y > 0 ? v[k - width] : 1 << (bits - 1);
+					int prediction;
+					if(x > 0)
+						prediction = v[k - 1];          // the pixel to the left
+					else if(y > 0)
+						prediction = v[k - width];      // the first in a row: the pixel above
+					else
+						prediction = 1 << (bits - 1);   // the very first: the middle value
 					int error = v[k] - prediction;
 					int magnitude = Math.abs(error);
 					int size = 32 - Integer.numberOfLeadingZeros(magnitude);   // 0 for 0
@@ -324,7 +368,10 @@ public class HorizontalCoder
 					if(size > 0)
 					{
 						int[] sign = signCount[c];
-						sign[error > 0 ? 0 : 1] += STEP;
+						if(error > 0)
+							sign[0] += STEP;
+						else
+							sign[1] += STEP;
 						if(sign[0] + sign[1] > LIMIT)
 						{
 							sign[0] = (sign[0] + 1) / 2;
@@ -387,9 +434,35 @@ public class HorizontalCoder
 		if(traceLeft > 0)
 		{
 			traceLeft--;
+			if(sent.isEmpty())
+				sent = "-";
 			System.out.println(String.format("    %-8s share %6d..%-6d of %6d   interval %08X..%08X -> %08X..%08X   sent %s",
-			                                 what, from, to, total, oldLow, oldHigh, low, high, sent.isEmpty() ? "-" : sent));
+			                                 what, from, to, total, oldLow, oldHigh, low, high, sent));
+
+			// The same interval as a part of 0 .. 1, the whole message's: where
+			// it starts and how long it is. The bits sent so far say where it
+			// is to within 2^-sentCount; low .. high is the part of that
+			// window it covers, doubled about the middle once for each pending
+			// bit, so a pending step is undone by halving about the middle.
+			int n = sentCount;
+			BigDecimal window = power(n);                        // 2^-n, the window's length
+			BigDecimal u = new BigDecimal(low).multiply(power(32));   // low as a fraction of the 32-bit range
+			BigDecimal half = new BigDecimal("0.5");
+			BigDecimal w = half.add(u.subtract(half).multiply(power(pending)));   // where it starts in the window
+			BigDecimal start = sentValue.add(w.multiply(window));
+			long width = high - low + 1;
+			double length = Math.scalb((double) width, -(32 + n + pending));
+			double bitsSoFar = -Math.log(length) / Math.log(2);
+			int digits = (int) Math.ceil(bitsSoFar * 0.30103) + 4;   // enough decimals to show the length's first few digits
+			System.out.println(String.format("             real interval: start %s, length %.4g   (%.2f bits so far)",
+			                                 start.setScale(digits, RoundingMode.DOWN).toPlainString(), length, bitsSoFar));
 		}
+	}
+
+	/** 2^-n, exactly, as a decimal (it is 5^n / 10^n). */
+	static BigDecimal power(int n)
+	{
+		return new BigDecimal(BigInteger.valueOf(5).pow(n), n);
 	}
 
 	/**
@@ -399,12 +472,25 @@ public class HorizontalCoder
 	static String sendBit(int bit)
 	{
 		String sent = "";
-		for(int p = -1; p < pending; p++)
+		// The bit itself, then each pending bit: its opposite.
+		for(int p = 0; p <= pending; p++)
 		{
-			int b = p < 0 ? bit : 1 - bit;
+			int b;
+			if(p == 0)
+				b = bit;
+			else
+				b = 1 - bit;
 			sent += b;
+			if(traceLeft > 0)
+			{
+				// (for the trace's real interval)
+				sentCount++;
+				if(b == 1)
+					sentValue = sentValue.add(power(sentCount));
+			}
 			outByte = (outByte << 1) | b;
-			if(++outBits == 8)
+			outBits++;
+			if(outBits == 8)
 			{
 				out.write(outByte);
 				outByte = 0;
@@ -452,8 +538,15 @@ public class HorizontalCoder
 				int k = y * width + x;
 				for(int c = 0; c < channels; c++)
 				{
+					// ---- Predict, as the encoder did ---------------------------------
 					int[] v = pixels[c];
-					int prediction = x > 0 ? v[k - 1] : y > 0 ? v[k - width] : 1 << (bits - 1);
+					int prediction;
+					if(x > 0)
+						prediction = v[k - 1];
+					else if(y > 0)
+						prediction = v[k - width];
+					else
+						prediction = 1 << (bits - 1);
 
 					// ---- The size: which share value is in ---------------------------
 					int[] count = sizeCount[c];
@@ -481,14 +574,18 @@ public class HorizontalCoder
 					}
 
 					// ---- The bits below the top one ----------------------------------------
-					int magnitude = size > 0 ? 1 : 0;
+					int magnitude = 0;
+					if(size > 0)
+						magnitude = 1;   // the top bit, which wasn't sent
 					for(int b = size - 2; b >= 0; b--)
 					{
 						int bit = (int) decodeTarget(2);
 						decodeSymbol(bit, bit + 1, 2);
 						magnitude = (magnitude << 1) | bit;
 					}
-					int error = negative ? -magnitude : magnitude;
+					int error = magnitude;
+					if(negative)
+						error = -magnitude;
 					v[k] = prediction + error;
 
 					// ---- Learn, as the encoder did -------------------------------------
@@ -506,7 +603,10 @@ public class HorizontalCoder
 					if(size > 0)
 					{
 						int[] sign = signCount[c];
-						sign[negative ? 1 : 0] += STEP;
+						if(negative)
+							sign[1] += STEP;
+						else
+							sign[0] += STEP;
 						if(sign[0] + sign[1] > LIMIT)
 						{
 							sign[0] = (sign[0] + 1) / 2;
@@ -566,9 +666,11 @@ public class HorizontalCoder
 	/** The next bit of the code (0s past its end). */
 	static int readBit()
 	{
-		int at = inBit >> 3;
-		int bit = at < in.length ? (in[at] >> (7 - (inBit & 7))) & 1 : 0;
+		int at = inBit / 8;            // which byte
+		int place = 7 - inBit % 8;     // which bit of it, from the top
 		inBit++;
-		return bit;
+		if(at >= in.length)
+			return 0;
+		return (in[at] >> place) & 1;
 	}
 }

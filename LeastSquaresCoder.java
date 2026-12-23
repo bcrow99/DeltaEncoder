@@ -85,8 +85,11 @@ public class LeastSquaresCoder
 		if(command.equals("encode") || command.equals("test"))
 		{
 			int radius = 5;
-			String radiusArg = command.equals("encode") ? (args.length > 3 ? args[3] : null) : (args.length > 2 ? args[2] : null);
-			if(radiusArg != null) radius = Integer.parseInt(radiusArg);
+			// The radius comes after the files: the 4th argument for encode, the 3rd for test.
+			if(command.equals("encode") && args.length > 3)
+				radius = Integer.parseInt(args[3]);
+			if(command.equals("test") && args.length > 2)
+				radius = Integer.parseInt(args[2]);
 			if(radius < 2 || radius > 30)
 			{
 				System.out.println("The radius should be 2 to 30.");
@@ -103,9 +106,11 @@ public class LeastSquaresCoder
 			if(image.getColorModel() instanceof IndexColorModel)
 			{
 				// A palette image: code its colours, not its palette indexes.
-				boolean alpha = image.getColorModel().hasAlpha();
-				BufferedImage rgb = new BufferedImage(image.getWidth(), image.getHeight(),
-				                                      alpha ? BufferedImage.TYPE_4BYTE_ABGR : BufferedImage.TYPE_3BYTE_BGR);
+				BufferedImage rgb;
+				if(image.getColorModel().hasAlpha())
+					rgb = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_4BYTE_ABGR);
+				else
+					rgb = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_3BYTE_BGR);
 				rgb.getGraphics().drawImage(image, 0, 0, null);
 				image = rgb;
 			}
@@ -126,9 +131,9 @@ public class LeastSquaresCoder
 			byte[] coded = encode(pixels, width, height, channels, bits, radius);
 			double encodeSeconds = (System.nanoTime() - start) / 1e9;
 			long pngBytes = new File(args[1]).length();
-			System.out.println(String.format("%s: %d x %d, %d channel%s, %d bits; %,d bytes as PNG, %,d coded "
+			System.out.println(String.format("%s: %d x %d, %d channel(s), %d bits; %,d bytes as PNG, %,d coded "
 			                                 + "(%.3f bits a sample, %.1f%% of the PNG), radius %d, %.1f s",
-			                                 args[1], width, height, channels, channels == 1 ? "" : "s", bits, pngBytes,
+			                                 args[1], width, height, channels, bits, pngBytes,
 			                                 coded.length, 8.0 * coded.length / ((double) width * height * channels),
 			                                 100.0 * coded.length / pngBytes, radius, encodeSeconds));
 
@@ -176,34 +181,40 @@ public class LeastSquaresCoder
 
 			// ---- Write the PNG ------------------------------------------------
 			BufferedImage image;
-			if(bits == 8)
-			{
-				int type = channels == 1 ? BufferedImage.TYPE_BYTE_GRAY : channels == 3 ? BufferedImage.TYPE_3BYTE_BGR
-				         : channels == 4 ? BufferedImage.TYPE_4BYTE_ABGR : -1;
-				if(type < 0)
-				{
-					// Grey and alpha has no ready-made type: build it as for 16 bits.
-					ComponentColorModel model = new ComponentColorModel(ColorSpace.getInstance(ColorSpace.CS_GRAY), true, false,
-					                                                    Transparency.TRANSLUCENT, DataBuffer.TYPE_BYTE);
-					image = new BufferedImage(model, model.createCompatibleWritableRaster(width, height), false, null);
-				}
-				else
-					image = new BufferedImage(width, height, type);
-			}
+			if(bits == 8 && channels == 1)
+				image = new BufferedImage(width, height, BufferedImage.TYPE_BYTE_GRAY);
+			else if(bits == 8 && channels == 3)
+				image = new BufferedImage(width, height, BufferedImage.TYPE_3BYTE_BGR);
+			else if(bits == 8 && channels == 4)
+				image = new BufferedImage(width, height, BufferedImage.TYPE_4BYTE_ABGR);
 			else
 			{
-				boolean grey = channels <= 2, alpha = channels == 2 || channels == 4;
-				ComponentColorModel model = new ComponentColorModel(ColorSpace.getInstance(grey ? ColorSpace.CS_GRAY : ColorSpace.CS_sRGB),
-				                                                    alpha, false, alpha ? Transparency.TRANSLUCENT : Transparency.OPAQUE,
-				                                                    DataBuffer.TYPE_USHORT);
+				// 16 bits, or grey and alpha: Java has no ready-made type, so build one.
+				ColorSpace space;
+				if(channels <= 2)
+					space = ColorSpace.getInstance(ColorSpace.CS_GRAY);
+				else
+					space = ColorSpace.getInstance(ColorSpace.CS_sRGB);
+				boolean alpha = channels == 2 || channels == 4;
+				int transparency;
+				if(alpha)
+					transparency = Transparency.TRANSLUCENT;
+				else
+					transparency = Transparency.OPAQUE;
+				int sampleType;
+				if(bits == 8)
+					sampleType = DataBuffer.TYPE_BYTE;
+				else
+					sampleType = DataBuffer.TYPE_USHORT;
+				ComponentColorModel model = new ComponentColorModel(space, alpha, false, transparency, sampleType);
 				image = new BufferedImage(model, model.createCompatibleWritableRaster(width, height), false, null);
 			}
 			WritableRaster raster = image.getRaster();
 			for(int c = 0; c < channels; c++)
 				raster.setSamples(0, 0, width, height, c, pixels[c]);
 			ImageIO.write(image, "png", new File(args[2]));
-			System.out.println(String.format("%s: %d x %d, %d channel%s, %d bits, decoded in %.1f s; wrote %s",
-			                                 args[1], width, height, channels, channels == 1 ? "" : "s", bits, seconds, args[2]));
+			System.out.println(String.format("%s: %d x %d, %d channel(s), %d bits, decoded in %.1f s; wrote %s",
+			                                 args[1], width, height, channels, bits, seconds, args[2]));
 			return;
 		}
 
@@ -237,7 +248,9 @@ public class LeastSquaresCoder
 		for(int c = 0; c < channels; c++)
 			for(int k = 0; k < width * height; k++)
 				all |= pixels[c][k];
-		int shift = all == 0 ? 0 : Math.min(Integer.numberOfTrailingZeros(all), bits - 1);
+		int shift = 0;
+		if(all != 0)
+			shift = Math.min(Integer.numberOfTrailingZeros(all), bits - 1);
 		if(shift > 0)
 		{
 			int[][] shifted = new int[channels][width * height];
@@ -304,7 +317,10 @@ public class LeastSquaresCoder
 
 					// The symbols, as (start, end, total) of their share of the
 					// range: the size, then the sign, then the lower bits.
-					int symbols = 1 + (size > 0 ? 1 : 0) + Math.max(size - 1, 0);
+					// The size, and if it isn't 0 the sign and the size - 1 lower bits.
+					int symbols = 1;
+					if(size > 0)
+						symbols = 1 + 1 + (size - 1);
 					for(int s = 0; s < symbols; s++)
 					{
 						long from, to, total;
@@ -319,9 +335,16 @@ public class LeastSquaresCoder
 						else if(s == 1)
 						{
 							int[] count = signCount[c][context];
-							int sign = error < 0 ? 1 : 0;
-							from = sign == 0 ? 0 : count[0];
-							to = from + count[sign];
+							if(error > 0)
+							{
+								from = 0;          // + is the first share
+								to = count[0];
+							}
+							else
+							{
+								from = count[0];   // - is the second
+								to = count[0] + count[1];
+							}
 							total = count[0] + count[1];
 						}
 						else
@@ -359,12 +382,17 @@ public class LeastSquaresCoder
 							}
 							else
 								break;
-							// Send the bit, then the pending ones, its opposite.
-							for(int p = -1; p < pending; p++)
+							// Send the bit, then the pending ones, each its opposite.
+							for(int p = 0; p <= pending; p++)
 							{
-								int bit = p < 0 ? out : 1 - out;
+								int bit;
+								if(p == 0)
+									bit = out;
+								else
+									bit = 1 - out;
 								outByte = (outByte << 1) | bit;
-								if(++outBits == 8)
+								outBits++;
+								if(outBits == 8)
 								{
 									bytes.write(outByte);
 									outByte = 0;
@@ -393,7 +421,10 @@ public class LeastSquaresCoder
 					if(size > 0)
 					{
 						int[] sign = signCount[c][context];
-						sign[error < 0 ? 1 : 0] += 32;
+						if(error > 0)
+							sign[0] += 32;
+						else
+							sign[1] += 32;
 						if(sign[0] + sign[1] > LIMIT)
 						{
 							sign[0] = (sign[0] + 1) / 2;
@@ -405,12 +436,21 @@ public class LeastSquaresCoder
 
 		// ---- Finish: two more bits settle which part of the range is meant ----
 		pending++;
-		int last = low < QUARTER ? 0 : 1;
-		for(int p = -1; p < pending; p++)
+		int last;
+		if(low < QUARTER)
+			last = 0;   // the point a quarter of the way: 01 then ones
+		else
+			last = 1;   // three quarters: 10 then zeros
+		for(int p = 0; p <= pending; p++)
 		{
-			int bit = p < 0 ? last : 1 - last;
+			int bit;
+			if(p == 0)
+				bit = last;
+			else
+				bit = 1 - last;
 			outByte = (outByte << 1) | bit;
-			if(++outBits == 8)
+			outBits++;
+			if(outBits == 8)
 			{
 				bytes.write(outByte);
 				outByte = 0;
@@ -455,8 +495,11 @@ public class LeastSquaresCoder
 		int inBit = 0;   // which bit of the coded bytes comes next, from at
 		for(int i = 0; i < 32; i++)
 		{
-			int byteAt = at + (inBit >> 3);
-			int bit = byteAt < coded.length ? (coded[byteAt] >> (7 - (inBit & 7))) & 1 : 0;
+			// The next bit: which byte, which bit of it from the top; 0 past the end.
+			int byteAt = at + inBit / 8, place = 7 - inBit % 8;
+			int bit = 0;
+			if(byteAt < coded.length)
+				bit = (coded[byteAt] >> place) & 1;
 			inBit++;
 			value = (value << 1) | bit;
 		}
@@ -500,15 +543,27 @@ public class LeastSquaresCoder
 								size++;
 							}
 							to = from + count[size];
-							symbols = 1 + (size > 0 ? 1 : 0) + Math.max(size - 1, 0);
-							magnitude = size > 0 ? 1 : 0;   // the top bit
+							if(size > 0)
+							{
+								symbols = 1 + 1 + (size - 1);   // then the sign and the lower bits
+								magnitude = 1;                  // the top bit, which wasn't sent
+							}
 						}
 						else if(s == 1)
 						{
 							int[] count = signCount[c][context];
-							sign = target < count[0] ? 0 : 1;
-							from = sign == 0 ? 0 : count[0];
-							to = from + count[sign];
+							if(target < count[0])
+							{
+								sign = 0;   // +
+								from = 0;
+								to = count[0];
+							}
+							else
+							{
+								sign = 1;   // -
+								from = count[0];
+								to = count[0] + count[1];
+							}
 						}
 						else
 						{
@@ -543,14 +598,18 @@ public class LeastSquaresCoder
 								break;
 							low = 2 * low;
 							high = 2 * high + 1;
-							int byteAt = at + (inBit >> 3);
-							int bit = byteAt < coded.length ? (coded[byteAt] >> (7 - (inBit & 7))) & 1 : 0;
+							int byteAt = at + inBit / 8, place = 7 - inBit % 8;
+							int bit = 0;
+							if(byteAt < coded.length)
+								bit = (coded[byteAt] >> place) & 1;
 							inBit++;
 							value = 2 * value + bit;
 						}
 					}
 
-					int error = sign == 1 ? -magnitude : magnitude;
+					int error = magnitude;
+					if(sign == 1)
+						error = -magnitude;
 					errors[c][k] = error;
 					pixels[c][k] = prediction + error;
 
@@ -624,11 +683,17 @@ public class LeastSquaresCoder
 		// ---- Near the edges: the median predictor (as JPEG-LS), or simpler ----
 		if(y < 2 || x < 2 || x > width - 3)
 		{
-			if(y == 0) return x == 0 ? (max + 1) / 2 : v[k - 1];
-			if(x == 0) return v[k - width];
+			if(y == 0 && x == 0)
+				return (max + 1) / 2;   // the very first: the middle value
+			if(y == 0)
+				return v[k - 1];        // the first row: the pixel to the left
+			if(x == 0)
+				return v[k - width];    // the first column: the pixel above
 			int w = v[k - 1], n = v[k - width], nw = v[k - width - 1];
-			if(nw >= Math.max(w, n)) return Math.min(w, n);
-			if(nw <= Math.min(w, n)) return Math.max(w, n);
+			if(nw >= Math.max(w, n))
+				return Math.min(w, n);
+			if(nw <= Math.min(w, n))
+				return Math.max(w, n);
 			return w + n - nw;
 		}
 
@@ -640,7 +705,12 @@ public class LeastSquaresCoder
 		for(int ty = y - radius; ty <= y; ty++)
 		{
 			if(ty < 2) continue;
-			int x0 = x - radius, x1 = ty < y ? x + radius : x - 1;
+			// The rows above run radius either side; this pixel's own row stops just before it.
+			int x0 = x - radius, x1;
+			if(ty < y)
+				x1 = x + radius;
+			else
+				x1 = x - 1;
 			for(int tx = x0; tx <= x1; tx++)
 			{
 				if(tx < 2 || tx > width - 3) continue;
@@ -688,7 +758,13 @@ public class LeastSquaresCoder
 
 		// The median predictor, for when there's too little to fit or it fails.
 		int w = v[k - 1], n = v[k - width], nw = v[k - width - 1];
-		int median = nw >= Math.max(w, n) ? Math.min(w, n) : nw <= Math.min(w, n) ? Math.max(w, n) : w + n - nw;
+		int median;
+		if(nw >= Math.max(w, n))
+			median = Math.min(w, n);
+		else if(nw <= Math.min(w, n))
+			median = Math.max(w, n);
+		else
+			median = w + n - nw;
 		if(samples < 2 * features)
 			return median;
 
