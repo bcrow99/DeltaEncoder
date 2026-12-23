@@ -52,7 +52,7 @@ public class LeastSquaresWriter2
 	static int    out_size;   // how many of its bytes are written
 
 	/**
-	 * Reads the PNG, times the coding, writes the .hz file.
+	 * Reads the PNG, times the coding, writes the .lsh file.
 	 *
 	 * @param args the PNG to read, the file to write, and (if given) how many threads to use
 	 * @throws Exception if a file can't be read or written, or a thread fails

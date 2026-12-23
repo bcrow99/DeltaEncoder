@@ -131,6 +131,8 @@ java LeastSquaresWriter in.png out.lsa [threads]
 java LeastSquaresReader in.lsa out.png [original.png] [threads]
 java LeastSquaresWriter2 in.png out.lsh [threads]
 java LeastSquaresReader2 in.lsh out.png [original.png] [threads]
+java LeastSquaresWriter3 in.png out.lst [threads]
+java LeastSquaresReader3 in.lst out.png [original.png] [threads]
 ```
 
 **LeastSquaresCoder** predicts each value by a least-squares fit over a
@@ -180,6 +182,18 @@ left-only prediction 0.693) and Huffman 0.337, 4.1% bigger; with the better
 prediction, Huffman's gap grows (from 1.0% with the left-only prediction),
 since more of the symbols are likely enough to deserve less than the one bit
 Huffman must spend.
+
+**LeastSquaresWriter3** and **LeastSquaresReader3** (format LST1) are the
+same again with tANS coding (tabled asymmetric numeral systems, the coder in
+Zstandard): from each band's counts, each channel and context gets shares
+of 4096 states, dealt out among the symbols; coding a symbol shifts a few
+bits out of the table's state and moves it to one of the symbol's states,
+and the reader undoes that with one table lookup and the bits read back, as
+a Huffman decoder would. Unlike Huffman it can spend well under a bit on a
+likely symbol. The writer codes each band backwards, so the reader can go
+forwards. On five photos (crops of 1024 pixels) it matches the range coder
+to within 0.3% (chapel 0.3237 against 0.3238; quail 0.2010 against 0.2007,
+where Huffman gives 0.2506).
 
 ## Reading raw camera files
 
