@@ -73,9 +73,9 @@ import javax.imageio.ImageIO;
  * Witten, Neal and Cleary's coder (1987).
  * <p>
  * The trace shows each step: the symbol's share, the interval before and
- * after (in the coder's 32-bit numbers, after the doubling), and the bits
- * sent, a "?" for each pending bit ("nothing" when the interval only
- * narrowed, too wide still to settle a bit); and the same interval as a part of 0 to 1,
+ * after (in the coder's 32-bit numbers, after the doubling), the bits sent
+ * ("nothing" when the interval only narrowed, too wide still to settle a
+ * bit) and how many are pending; and the same interval as a part of 0 to 1,
  * the whole message's: its start and length, and how many bits the message
  * has needed so far (minus log2 of the length).
  * <p>
@@ -113,6 +113,13 @@ public class HorizontalCoder
 	static int in_bit;                // the next bit to read, counted from the start of in
 
 	// ---- Tracing (java HorizontalCoder trace) -----------------------------------
+	// The sizes' labels, made once (so coding a size makes no new text).
+	static final String[] SIZE_LABELS = new String[SIZES];
+	static
+	{
+		for(int i = 0; i < SIZES; i++)
+			SIZE_LABELS[i] = "size " + i;
+	}
 	static int trace_left = 0;        // how many more symbols to print
 	// For the trace's "real" interval: the bits sent so far, as a fraction
 	// 0.b1 b2 b3 ... (exactly, in decimal), and how many there are.
@@ -335,7 +342,7 @@ public class HorizontalCoder
 					int   from  = 0;
 					for(int i = 0; i < size; i++)
 						from += count[i];
-					encodeSymbol(from, from + count[size], size_total[c], "size " + size);
+					encodeSymbol(from, from + count[size], size_total[c], SIZE_LABELS[size]);
 
 					// ---- The sign ----------------------------------------------------
 					if(size > 0)
@@ -351,7 +358,10 @@ public class HorizontalCoder
 					for(int b = size - 2; b >= 0; b--)
 					{
 						int bit = (magnitude >> b) & 1;
-						encodeSymbol(bit, bit + 1, 2, "bit " + bit);
+						if(bit == 0)
+							encodeSymbol(0, 1, 2, "bit 0");
+						else
+							encodeSymbol(1, 2, 2, "bit 1");
 					}
 
 					// ---- Learn ----------------------------------------------------------
@@ -397,13 +407,12 @@ public class HorizontalCoder
 	 * The encoder: narrows the interval to a symbol's share (from .. to out of
 	 * total), then sends every bit that has become certain.
 	 */
-	static void encodeSymbol(long from, long to, long total, String what)
+	static void encodeSymbol(long from, long to, long total)
 	{
 		long range = high - low + 1;
-		long old_low = low, old_high = high;
-		high = low + range * to / total - 1;
+		high = low + range * to   / total - 1;
 		low  = low + range * from / total;
-		String sent = "";
+
 		// Double the interval as long as it fits in a half: the lower half
 		// (the next bit is 0), the upper half (1), or the middle half (not
 		// known yet: pending). Each doubling settles a bit or makes one pending.
@@ -413,12 +422,12 @@ public class HorizontalCoder
 			if(high < HALF)
 			{
 				// All in the lower half: the next bit is 0.
-				sent += sendBit(0);
+				sendBit(0);
 			}
 			else if(low >= HALF)
 			{
 				// All in the upper half: the next bit is 1.
-				sent += sendBit(1);
+				sendBit(1);
 				low  -= HALF;
 				high -= HALF;
 			}
@@ -427,7 +436,6 @@ public class HorizontalCoder
 				// In the middle half: not known yet, but the bit after the next
 				// will be the opposite of it. Count it, and double about the middle.
 				pending++;
-				sent += "?";
 				low  -= QUARTER;
 				high -= QUARTER;
 			}
@@ -444,32 +452,84 @@ public class HorizontalCoder
 				high = 2 * high + 1;
 			}
 		}
-		if(trace_left > 0)
-		{
-			trace_left--;
-			if(sent.isEmpty())
-				sent = "nothing: the interval only narrowed (no bit settled yet)";
-			System.out.println(String.format("    %-8s share %6d..%-6d of %6d   interval %08X..%08X -> %08X..%08X   sent %s",
-			                                 what, from, to, total, old_low, old_high, low, high, sent));
+	}
 
-			// The same interval as a part of 0 .. 1, the whole message's: where
-			// it starts and how long it is. The bits sent so far say where it
-			// is to within 2^-sent_count; low .. high is the part of that
-			// window it covers, doubled about the middle once for each pending
-			// bit, so a pending step is undone by halving about the middle.
-			int        n           = sent_count;
-			BigDecimal window      = power(n);                                              // 2^-n, the window's length
-			BigDecimal u           = new BigDecimal(low).multiply(power(32));               // low as a fraction of the 32-bit range
-			BigDecimal half        = new BigDecimal("0.5");
-			BigDecimal w           = half.add(u.subtract(half).multiply(power(pending)));   // where it starts in the window
-			BigDecimal start       = sent_value.add(w.multiply(window));
-			long       width       = high - low + 1;
-			double     length      = Math.scalb((double) width, -(32 + n + pending));
-			double     bits_so_far = -Math.log(length) / Math.log(2);
-			int        digits      = (int) Math.ceil(bits_so_far * 0.30103) + 4;            // enough decimals to show the length's first few digits
-			System.out.println(String.format("             real interval: start %s, length %.4g   (%.2f bits so far)",
-			                                 start.setScale(digits, RoundingMode.DOWN).toPlainString(), length, bits_so_far));
+	/**
+	 * The same, and while tracing (java HorizontalCoder trace), it prints
+	 * what happened: the symbol (trace_label), its share, the interval
+	 * before and after, the bits sent and how many are pending, and the same
+	 * interval as a part of 0 .. 1, the whole message's.
+	 */
+	static void encodeSymbol(long from, long to, long total, String trace_label)
+	{
+		if(trace_left == 0)
+		{
+			encodeSymbol(from, to, total);
+			return;
 		}
+		trace_left--;
+		long old_low        = low;
+		long old_high       = high;
+		long bits_before    = bitsSent();
+		int  pending_before = pending;
+
+		encodeSymbol(from, to, total);
+
+		// The bits this symbol sent: those written since bits_before.
+		long   bits_after = bitsSent();
+		byte[] written    = out.toByteArray();
+		String sent       = "";
+		for(long i = bits_before; i < bits_after; i++)
+		{
+			int bit;
+			if(i < 8L * written.length)
+				bit = (written[(int) (i / 8)] >> (7 - (int) (i % 8))) & 1;
+			else
+				bit = (out_byte >> (out_bits - 1 - (int) (i - 8L * written.length))) & 1;   // still in out_byte
+			sent += bit;
+			sent_count++;
+			if(bit == 1)
+				sent_value = sent_value.add(power(sent_count));
+		}
+		if(!sent.isEmpty())
+		{
+			if(pending > 0)
+				sent += ", then " + pending + " pending";
+		}
+		else if(pending > pending_before)
+			sent = "nothing yet: " + pending + " pending";   // doubled about the middle
+		else
+		{
+			sent = "nothing: the interval only narrowed";
+			if(pending > 0)
+				sent += " (" + pending + " pending)";
+		}
+		System.out.println(String.format("    %-8s share %6d..%-6d of %6d   interval %08X..%08X -> %08X..%08X   sent %s",
+		                                 trace_label, from, to, total, old_low, old_high, low, high, sent));
+
+		// The same interval as a part of 0 .. 1, the whole message's: where it
+		// starts and how long it is. The bits sent so far say where it is to
+		// within 2^-sent_count; low .. high is the part of that window it
+		// covers, doubled about the middle once for each pending bit, so a
+		// pending step is undone by halving about the middle.
+		int        n           = sent_count;
+		BigDecimal window      = power(n);                                              // 2^-n, the window's length
+		BigDecimal u           = new BigDecimal(low).multiply(power(32));               // low as a fraction of the 32-bit range
+		BigDecimal half        = new BigDecimal("0.5");
+		BigDecimal w           = half.add(u.subtract(half).multiply(power(pending)));   // where it starts in the window
+		BigDecimal start       = sent_value.add(w.multiply(window));
+		long       width       = high - low + 1;
+		double     length      = Math.scalb((double) width, -(32 + n + pending));
+		double     bits_so_far = -Math.log(length) / Math.log(2);
+		int        digits      = (int) Math.ceil(bits_so_far * 0.30103) + 4;            // enough decimals to show the length's first few digits
+		System.out.println(String.format("             real interval: start %s, length %.4g   (%.2f bits so far)",
+		                                 start.setScale(digits, RoundingMode.DOWN).toPlainString(), length, bits_so_far));
+	}
+
+	/** How many bits the encoder has sent so far (for the trace). */
+	static long bitsSent()
+	{
+		return 8L * out.size() + out_bits;
 	}
 
 	/** 2^-n, exactly, as a decimal (it is 5^n / 10^n). */
@@ -478,14 +538,9 @@ public class HorizontalCoder
 		return new BigDecimal(BigInteger.valueOf(5).pow(n), n);
 	}
 
-	/**
-	 * Sends a bit, then the pending bits (each its opposite). Returns them, as
-	 * text, for the trace.
-	 */
-	static String sendBit(int bit)
+	/** Sends a bit, then the pending bits, each its opposite. */
+	static void sendBit(int bit)
 	{
-		String sent = "";
-		// The bit itself, then each pending bit: its opposite.
 		for(int p = 0; p <= pending; p++)
 		{
 			int b;
@@ -493,14 +548,6 @@ public class HorizontalCoder
 				b = bit;
 			else
 				b = 1 - bit;
-			sent += b;
-			if(trace_left > 0)
-			{
-				// (for the trace's real interval)
-				sent_count++;
-				if(b == 1)
-					sent_value = sent_value.add(power(sent_count));
-			}
 			out_byte = (out_byte << 1) | b;
 			out_bits++;
 			if(out_bits == 8)
@@ -511,7 +558,6 @@ public class HorizontalCoder
 			}
 		}
 		pending = 0;
-		return sent;
 	}
 
 	/**
