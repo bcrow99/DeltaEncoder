@@ -9,36 +9,57 @@ import java.awt.image.WritableRaster;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import javax.imageio.ImageIO;
 
 /**
- * HorizontalCoder's decoder on its own, made to be fast: a .hz file (from
- * HorizontalWriter or HorizontalCoder) in, a PNG out.
+ * A fast lossless image coder, the reading half: a .hz file (from
+ * HorizontalWriter) in, a PNG out.
  *
  * <pre>
- *   java HorizontalReader in.hz out.png [original.png]
+ *   java HorizontalReader in.hz out.png [original.png] [threads]
  * </pre>
  *
  * It times the decoding (the coded bytes to the pixels; not reading the file
  * or writing the PNG): once to warm up, so Java has compiled the code, then
  * three times, and prints each time and their average. Given the original
  * PNG, it also checks every sample against it (outside the timing).
+ * <p>
+ * It does what HorizontalWriter did, in the same order, with the same
+ * tables; see HorizontalWriter for how the coding works. The decoder keeps
+ * code, the coded number less the interval's start, and the range; which
+ * share code falls in says which symbol was coded. That takes a division:
+ * which of the range's 4096 steps (or 2^k parts) code is in.
+ * <p>
+ * Each band's channels have their own streams, so they're decoded at the
+ * same time, shared out among as many threads as the computer has (or as
+ * many as asked for).
  */
 public class HorizontalReader
 {
 	/** Not used: everything here is static. */
 	private HorizontalReader() {}
 
-	// ---- The arithmetic coder's numbers (as HorizontalCoder's) -------------------
-	static final long TOP = 0xFFFFFFFFL, HALF = 0x80000000L, QUARTER = 0x40000000L, THREE_QUARTERS = 0xC0000000L;
-	static final int  SIZES = 18;
-	static final int  STEP  = 32, LIMIT = 1 << 16;
+	// ---- The arithmetic coder's numbers, and the tables' (as HorizontalWriter's) ----
+	static final long BOTTOM  = 1L << 24;           // the range is kept at least this
+	static final int  SIZES   = 18;
+	static final int  SYMBOLS = 2 * SIZES - 1;
+	static final int  SHIFT   = 12;
+	static final int  SCALE   = 1 << SHIFT;
+	static final int  STEP    = 32;
+	static final int  LIMIT   = 1 << 16;
+	static final int  REMAKE  = 64;
 
-	// ---- The decoder's state ------------------------------------------------------
-	static long   low, high;   // the interval
-	static long   value;       // the 32 code bits being looked at
-	static byte[] in;          // the coded bytes
-	static int    in_bit;      // the next bit to read, counted from the start of in
+	// ---- The file -----------------------------------------------------------------------
+	static byte[] in;   // the coded file
+
+	// ---- The bands (as HorizontalWriter's) ------------------------------------------------
+	static final int BAND_ROWS = 256;
+	static int       threads;   // how many threads decode the bands
 
 	// ---- What the header says -------------------------------------------------------
 	static int width, height, channels, bits;
@@ -47,15 +68,26 @@ public class HorizontalReader
 	 * Reads the .hz file, times the decoding, writes the PNG, and checks it
 	 * against the original if given.
 	 *
-	 * @param args the file to read, the PNG to write, and the original PNG if given
-	 * @throws IOException if a file can't be read or written
+	 * @param args the file to read, the PNG to write, and if given the original
+	 *             PNG and how many threads to use
+	 * @throws Exception if a file can't be read or written, or a thread fails
 	 */
-	public static void main(String[] args) throws IOException
+	public static void main(String[] args) throws Exception
 	{
 		if(args.length < 2)
 		{
-			System.out.println("Usage: java HorizontalReader in.hz out.png [original.png]");
+			System.out.println("Usage: java HorizontalReader in.hz out.png [original.png] [threads]");
 			return;
+		}
+		// After the two files: the original PNG, and a number of threads, either or both.
+		String original_name = null;
+		threads = Runtime.getRuntime().availableProcessors();
+		for(int i = 2; i < args.length; i++)
+		{
+			if(args[i].matches("[0-9]+"))
+				threads = Integer.parseInt(args[i]);
+			else
+				original_name = args[i];
 		}
 		byte[] coded = Files.readAllBytes(new File(args[0]).toPath());
 
@@ -72,7 +104,8 @@ public class HorizontalReader
 		}
 		double average = total / 3;
 		double samples = (double) width * height * channels;
-		System.out.println(String.format("average %.4f s: %.1f million samples a second", average, samples / average / 1e6));
+		System.out.println(String.format("average %.4f s: %.1f million samples a second (%d threads)",
+		                                 average, samples / average / 1e6, threads));
 
 		// ---- Write the PNG ------------------------------------------------------------
 		BufferedImage image;
@@ -108,16 +141,18 @@ public class HorizontalReader
 		for(int c = 0; c < channels; c++)
 			raster.setSamples(0, 0, width, height, c, pixels[c]);
 		ImageIO.write(image, "png", new File(args[1]));
-		System.out.println(String.format("%s: %d x %d, %d channel(s), %d bits; wrote %s",
-		                                 args[0], width, height, channels, bits, args[1]));
+		double raw_bytes = samples * bits / 8;   // the samples as they are, uncompressed
+		System.out.println(String.format("%s: %d x %d, %d channel(s), %d bits; compression rate %.4f "
+		                                 + "(the coded size / the raw samples' size); wrote %s",
+		                                 args[0], width, height, channels, bits, coded.length / raw_bytes, args[1]));
 
 		// ---- Check against the original, if given ----------------------------------------
-		if(args.length > 2)
+		if(original_name != null)
 		{
-			BufferedImage original = ImageIO.read(new File(args[2]));
+			BufferedImage original = ImageIO.read(new File(original_name));
 			if(original == null)
 			{
-				System.out.println(args[2] + ": not an image ImageIO reads");
+				System.out.println(original_name + ": not an image ImageIO reads");
 				return;
 			}
 			if(original.getColorModel() instanceof IndexColorModel)
@@ -133,7 +168,7 @@ public class HorizontalReader
 			Raster o = original.getRaster();
 			if(o.getWidth() != width || o.getHeight() != height || o.getNumBands() != channels)
 			{
-				System.out.println(args[2] + ": a different size or number of channels");
+				System.out.println(original_name + ": a different size or number of channels");
 				return;
 			}
 			long  different = 0;
@@ -146,191 +181,221 @@ public class HorizontalReader
 						different++;
 			}
 			if(different == 0)
-				System.out.println("Checked against " + args[2] + ": every sample the same.");
+				System.out.println("Checked against " + original_name + ": every sample the same.");
 			else
-				System.out.println(String.format("Checked against %s: %,d samples DIFFERENT.", args[2], different));
+				System.out.println(String.format("Checked against %s: %,d samples DIFFERENT.", original_name, different));
 		}
 	}
 
 	/**
-	 * Decodes a .hz file's bytes: the same steps as the encoder's, in the same
-	 * order. Returns the channels (and sets width, height, channels, bits).
+	 * Decodes a .hz file's bytes: its streams (band by band, and in each
+	 * band channel by channel) decoded at the same time, shared out among the
+	 * threads. Returns the channels (and sets width, height, channels, bits).
 	 */
-	static int[][] decode(byte[] coded) throws IOException
+	static int[][] decode(byte[] coded) throws Exception
 	{
 		in = coded;
-		if(readInt(0) != 0x485A4331)
-			throw new IOException("not a HorizontalCoder file");
+		if(readInt(0) != 0x485A4337)
+			throw new IOException("not a HorizontalWriter file");
 		width    = readInt(4);
 		height   = readInt(8);
 		channels = coded[12];
 		bits     = coded[13];
 		int[][] pixels = new int[channels][width * height];
 
-		int[][] size_count = new int[channels][SIZES];
-		int[]   size_total = new int[channels];
-		int[][] sign_count = new int[channels][2];
-		for(int c = 0; c < channels; c++)
-		{
-			java.util.Arrays.fill(size_count[c], 1);
-			size_total[c]    = SIZES;
-			sign_count[c][0] = sign_count[c][1] = 1;
-		}
-
-		// The code starts after the 14-byte header; the first 32 bits go into value.
-		in_bit = 14 * 8;
-		low    = 0;
-		high   = TOP;
-		value  = 0;
-		for(int i = 0; i < 32; i++)
-			value = (value << 1) | readBit();
-
-		int middle = 1 << (bits - 1);
-		for(int y = 0; y < height; y++)
-			for(int x = 0; x < width; x++)
+		// ---- Decode the streams: they start after the header and their lengths ------------
+		int             bands   = (height + BAND_ROWS - 1) / BAND_ROWS;
+		int             streams = bands * channels;
+		ExecutorService pool    = Executors.newFixedThreadPool(threads);
+		List<Future<?>> results = new ArrayList<>();
+		int             at      = 14 + 4 * streams;
+		for(int b = 0; b < bands; b++)
+			for(int c = 0; c < channels; c++)
 			{
-				int k = y * width + x;
-				for(int c = 0; c < channels; c++)
-				{
-					// ---- Predict, as the encoder did ---------------------------------
-					int[] v = pixels[c];
-					int   prediction;
-					if(x > 0)
-						prediction = v[k - 1];
-					else if(y > 0)
-						prediction = v[k - width];
-					else
-						prediction = middle;
-
-					// ---- The size: which share value is in ---------------------------
-					int[] count  = size_count[c];
-					long  target = decodeTarget(size_total[c]);
-					int   size   = 0;
-					int   from   = 0;
-					while(from + count[size] <= target)
-					{
-						from += count[size];
-						size++;
-					}
-					decodeSymbol(from, from + count[size], size_total[c]);
-
-					// ---- The sign ------------------------------------------------------
-					boolean negative = false;
-					if(size > 0)
-					{
-						int[] sign = sign_count[c];
-						if(decodeTarget(sign[0] + sign[1]) < sign[0])
-							decodeSymbol(0, sign[0], sign[0] + sign[1]);
-						else
-						{
-							decodeSymbol(sign[0], sign[0] + sign[1], sign[0] + sign[1]);
-							negative = true;
-						}
-					}
-
-					// ---- The bits below the top one ----------------------------------------
-					int magnitude = 0;
-					if(size > 0)
-						magnitude = 1;   // the top bit, which wasn't sent
-					for(int b = size - 2; b >= 0; b--)
-					{
-						int bit = (int) decodeTarget(2);
-						decodeSymbol(bit, bit + 1, 2);
-						magnitude = (magnitude << 1) | bit;
-					}
-					int error = magnitude;
-					if(negative)
-						error = -magnitude;
-					v[k] = prediction + error;
-
-					// ---- Learn, as the encoder did -------------------------------------
-					count[size]   += STEP;
-					size_total[c] += STEP;
-					if(size_total[c] > LIMIT)
-					{
-						size_total[c] = 0;
-						for(int i = 0; i < SIZES; i++)
-						{
-							count[i]       = (count[i] + 1) / 2;
-							size_total[c] += count[i];
-						}
-					}
-					if(size > 0)
-					{
-						int[] sign = sign_count[c];
-						if(negative)
-							sign[1] += STEP;
-						else
-							sign[0] += STEP;
-						if(sign[0] + sign[1] > LIMIT)
-						{
-							sign[0] = (sign[0] + 1) / 2;
-							sign[1] = (sign[1] + 1) / 2;
-						}
-					}
-				}
+				int first_row = b * BAND_ROWS;
+				int end_row   = Math.min(height, first_row + BAND_ROWS);
+				int length    = readInt(14 + 4 * (b * channels + c));
+				results.add(pool.submit(new BandDecoder(pixels[c], first_row, end_row, coded, at, at + length)));
+				at += length;
 			}
+		for(Future<?> result : results)
+			result.get();   // waits for it (and passes on anything that went wrong)
+		pool.shutdown();
 		return pixels;
 	}
 
-	/**
-	 * Where value falls in the interval, in a table's counts (0 .. total - 1):
-	 * the symbol whose share holds it is the one that was coded.
-	 */
-	static long decodeTarget(long total)
+	/** A table's shares from its counts, exactly as HorizontalWriter makes them. */
+	static void makeShares(int[] count, int[] start)
 	{
-		long range = high - low + 1;
-		return ((value - low + 1) * total - 1) / range;
+		int  n     = count.length;
+		long total = 0;
+		int  most  = 0;
+		for(int i = 0; i < n; i++)
+		{
+			total += count[i];
+			if(count[i] > count[most])
+				most = i;
+		}
+		start[0] = 0;
+		for(int i = 0; i < n; i++)
+			start[i + 1] = start[i] + 1 + (int) (count[i] * (long) (SCALE - n) / total);
+		int left = SCALE - start[n];
+		for(int i = most + 1; i <= n; i++)
+			start[i] += left;
 	}
 
 	/**
-	 * Narrows the interval to the symbol's share and doubles it, as the
-	 * encoder did, reading a new bit into value each time.
+	 * A table's shortcut for the search: for each 64th of 4096 (target >> 6),
+	 * the first symbol whose share reaches into it, so the search starts
+	 * there and not at 0. It's remade with the shares.
 	 */
-	static void decodeSymbol(long from, long to, long total)
+	static void makeFirst(int[] start, int[] first)
 	{
-		long range = high - low + 1;
-		high = low + range * to   / total - 1;
-		low  = low + range * from / total;
-		boolean fits_in_a_half = true;
-		while(fits_in_a_half)
+		int symbol = 0;
+		for(int b = 0; b < 64; b++)
 		{
-			if(high < HALF)
-			{
-				// (the encoder sent a 0)
-			}
-			else if(low >= HALF)
-			{
-				low   -= HALF;
-				high  -= HALF;
-				value -= HALF;
-			}
-			else if(low >= QUARTER && high < THREE_QUARTERS)
-			{
-				low   -= QUARTER;
-				high  -= QUARTER;
-				value -= QUARTER;
-			}
-			else
-				fits_in_a_half = false;   // (the encoder stopped here too)
-			if(fits_in_a_half)
-			{
-				low   = 2 * low;
-				high  = 2 * high + 1;
-				value = 2 * value + readBit();
-			}
+			while(start[symbol + 1] <= b << 6)
+				symbol++;
+			first[b] = symbol;
 		}
 	}
 
-	/** The next bit of the code (0s past its end). */
-	static int readBit()
+	/**
+	 * One band of one channel's decoder: its table, its range decoder and its
+	 * stream. run() decodes it into v (so it can be given to a thread).
+	 */
+	static class BandDecoder implements Runnable
 	{
-		int at    = in_bit / 8;       // which byte
-		int place = 7 - in_bit % 8;   // which bit of it, from the top
-		in_bit++;
-		if(at >= in.length)
-			return 0;
-		return (in[at] >> place) & 1;
+		// ---- The band and its stream --------------------------------------------------
+		final int[]  v;                    // the channel's values, filled in here
+		final int    first_row, end_row;   // the band's rows: first_row .. end_row - 1
+		final byte[] in;                   // the coded file
+		final int    in_end;               // where the stream ends
+
+		// ---- The range decoder's state --------------------------------------------------
+		long code;    // the coded number, less the interval's start (always below range)
+		long range;   // the interval's width
+		long step;    // range / 4096, for the symbol being decoded
+		int  in_at;   // the next byte to read
+
+		BandDecoder(int[] v, int first_row, int end_row, byte[] in, int in_start, int in_end)
+		{
+			this.v         = v;
+			this.first_row = first_row;
+			this.end_row   = end_row;
+			this.in        = in;
+			this.in_at     = in_start;
+			this.in_end    = in_end;
+		}
+
+		/** Decodes the band: the same steps as the encoder's, in the same order. */
+		public void run()
+		{
+			// The stream's first 5 bytes (the first always 0) go into code.
+			range = 0xFFFFFFFFL;
+			code  = 0;
+			for(int i = 0; i < 5; i++)
+				code = (code << 8) | readByte();
+
+			int[] count = new int[SYMBOLS];
+			int[] start = new int[SYMBOLS + 1];
+			int[] first = new int[64];   // for each 64th of 4096: the first symbol in it
+			int   since = 0;
+			java.util.Arrays.fill(count, 1);
+			makeShares(count, start);
+			makeFirst(start, first);
+
+			// A row at a time.
+			int middle = 1 << (bits - 1);
+			for(int y = first_row; y < end_row; y++)
+			{
+				// Each value is predicted by the one before it (previous); the
+				// row's first, by the one above it (the band's very first, by the middle).
+				int k        = y * width;
+				int previous = middle;
+				if(y > first_row)
+					previous = v[k - width];
+				for(int x = 0; x < width; x++, k++)
+				{
+					// ---- The size and sign: which share code is in -------------------
+					int target = decodeTarget();
+					int symbol = first[target >> 6];   // the search's start
+					while(start[symbol + 1] <= target)
+						symbol++;
+					decodeSymbol(start[symbol], start[symbol + 1]);
+					int size = (symbol + 1) / 2;   // 0; 1, 1; 2, 2; ...
+
+					// ---- The bits below the top one, all at once ----------------------
+					int magnitude = 0;
+					if(size == 1)
+						magnitude = 1;   // just the top bit, which isn't sent
+					else if(size > 1)
+						magnitude = (1 << (size - 1)) | decodeBits(size - 1);
+					int error = magnitude;
+					if(symbol % 2 == 0)   // the even symbols (above 0) are the - ones
+						error = -magnitude;
+					v[k]     = previous + error;
+					previous = v[k];
+
+					// ---- Learn, as the encoder did -------------------------------------
+					count[symbol] += STEP;
+					if(count[symbol] > LIMIT)
+						for(int i = 0; i < SYMBOLS; i++)
+							count[i] = (count[i] + 1) / 2;
+					since++;
+					if(since == REMAKE)
+					{
+						makeShares(count, start);
+						makeFirst(start, first);
+						since = 0;
+					}
+				}
+			}
+		}
+
+		/**
+		 * Which of the range's 4096 steps code is in (0 .. 4095): the symbol
+		 * whose share holds it is the one that was coded.
+		 */
+		int decodeTarget()
+		{
+			step = range >>> SHIFT;
+			return (int) Math.min(code / step, SCALE - 1);
+		}
+
+		/** Takes the symbol's share (from .. to) off, as the encoder did, using decodeTarget's step. */
+		void decodeSymbol(long from, long to)
+		{
+			code  -= step * from;
+			range  = step * (to - from);
+			while(range < BOTTOM)
+			{
+				range <<= 8;
+				code    = (code << 8) | readByte();
+			}
+		}
+
+		/** k 50:50 bits at once: which of the range's 2^k equal parts code is in. */
+		int decodeBits(int k)
+		{
+			range >>>= k;
+			long value = code / range;
+			code -= value * range;
+			while(range < BOTTOM)
+			{
+				range <<= 8;
+				code    = (code << 8) | readByte();
+			}
+			return (int) value;
+		}
+
+		/** The stream's next byte (0s past its end). */
+		int readByte()
+		{
+			if(in_at >= in_end)
+				return 0;
+			return in[in_at++] & 0xff;
+		}
 	}
 
 	/** Four bytes at a place, high first (as DataOutputStream writes an int). */
