@@ -109,6 +109,78 @@ don't use Deflate either: their code lengths are coded the same compact way.
 HuffmanReader, GenericReader and NativeReader still read the earlier versions
 (1 and 2), whose code lengths were Deflated.
 
+## Stand-alone coders
+
+Three small command-line programs, each one file with no GUI, for working
+on the entropy coding by itself. They use plain arithmetic coding and simple
+predictions, and are written to be read.
+
+```
+java LeastSquaresCoder encode in.png out.lsq [radius]
+java LeastSquaresCoder decode in.lsq out.png
+java LeastSquaresCoder test   in.png [radius]
+java HorizontalCoder encode in.png out.hz
+java HorizontalCoder decode in.hz out.png
+java HorizontalCoder test   in.png
+java HorizontalCoder trace  in.png [count]
+java HorizontalWriter in.png out.hz [threads]
+java HorizontalReader in.hz out.png [original.png] [threads]
+java HorizontalWriter2 in.png out.hz2 [threads]
+java HorizontalReader2 in.hz2 out.png [original.png] [threads]
+java LeastSquaresWriter in.png out.lsa [threads]
+java LeastSquaresReader in.lsa out.png [original.png] [threads]
+java LeastSquaresWriter2 in.png out.lsh [threads]
+java LeastSquaresReader2 in.lsh out.png [original.png] [threads]
+```
+
+**LeastSquaresCoder** predicts each value by a least-squares fit over a
+window of the values already coded (radius 5 by default), using the earlier
+channels' values too, and codes the errors (size, sign, then the lower bits)
+with a 32-bit arithmetic coder and 16 contexts. It's slow, and the files are
+well under PNG's on photos (a 16-bit A7 crop: 73% of the PNG).
+
+**HorizontalCoder** predicts each value by the one to its left, so the code
+is mostly the arithmetic coder. `trace` prints each symbol's interval, in hex
+and as an exact decimal start and length, and the bits it sends.
+
+**HorizontalWriter** and **HorizontalReader** are the same prediction, made
+as fast as they can be without becoming hard to follow. Each times its
+coding (not the file reading or writing): once to warm up, then three runs,
+and prints the average and a compression rate (the coded size / the raw
+samples' size; for the Writer, the PNG's too). The Reader checks its result
+against the original PNG if given. The image is cut into bands of 256 rows,
+and each band's channels are coded on their own (each with its own table of
+35 symbols, the error's size and sign together, and a byte-at-a-time range
+coder, the lower bits coded in one step), so they're shared out among as
+many threads as the computer has. The bands don't depend on the number of
+threads, so neither does the file (format HZC7). With the left-only
+prediction, the files are about PNG's size on some photos and much bigger on
+others (chapel.png: 0.614 against PNG's 0.494).
+
+**HorizontalWriter2** and **HorizontalReader2** are the same with Huffman
+coding in place of the range coder: each band's channel is gone through
+twice, to count its symbols and then to code them with a canonical Huffman
+code (at most 12 bits, its lengths at the stream's start), the lower bits
+sent as they are; the reader decodes a symbol with one lookup in a table of
+4096 (format HZH1). On chapel.png they code about 2.5 times and decode about
+3 times as fast as the range coder, for a file 1% bigger (2.8% on an 8-bit A7
+frame, 0.4% on a 16-bit one).
+
+**LeastSquaresWriter** and **LeastSquaresReader** (range coder, format LSA1),
+and **LeastSquaresWriter2** and **LeastSquaresReader2** (Huffman, LSH1),
+put LeastSquaresCoder's prediction and 16 contexts in front of the two
+coders, with the same bands (each band's channels together, since a
+channel's prediction uses the channels before it) and threads; each has a
+table, or a Huffman code, for each channel and context. They time one run:
+the prediction is slow (about 0.8 million samples a second on two cores),
+though its sums are moved along with the window rather than added up afresh
+for each pixel, and its equations solved by Cholesky's method.
+On a 1024-pixel crop of chapel.png the range coder gives 0.324 (the
+left-only prediction 0.693) and Huffman 0.337, 4.1% bigger; with the better
+prediction, Huffman's gap grows (from 1.0% with the left-only prediction),
+since more of the symbols are likely enough to deserve less than the one bit
+Huffman must spend.
+
 ## Reading raw camera files
 
 ArwReader reads the raw sensor values from a Sony ARW file in Java alone (no
