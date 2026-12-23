@@ -127,15 +127,15 @@ public class LeastSquaresCoder
 				raster.getSamples(0, 0, width, height, c, pixels[c]);
 
 			// ---- Encode ------------------------------------------------------
-			long   start         = System.nanoTime();
-			byte[] coded         = encode(pixels, width, height, channels, bits, radius);
-			double encodeSeconds = (System.nanoTime() - start) / 1e9;
-			long   pngBytes      = new File(args[1]).length();
+			long   start          = System.nanoTime();
+			byte[] coded          = encode(pixels, width, height, channels, bits, radius);
+			double encode_seconds = (System.nanoTime() - start) / 1e9;
+			long   png_bytes      = new File(args[1]).length();
 			System.out.println(String.format("%s: %d x %d, %d channel(s), %d bits; %,d bytes as PNG, %,d coded "
 			                                 + "(%.3f bits a sample, %.1f%% of the PNG), radius %d, %.1f s",
-			                                 args[1], width, height, channels, bits, pngBytes,
+			                                 args[1], width, height, channels, bits, png_bytes,
 			                                 coded.length, 8.0 * coded.length / ((double) width * height * channels),
-			                                 100.0 * coded.length / pngBytes, radius, encodeSeconds));
+			                                 100.0 * coded.length / png_bytes, radius, encode_seconds));
 
 			if(command.equals("encode"))
 			{
@@ -149,16 +149,16 @@ public class LeastSquaresCoder
 
 			// ---- Test: decode it again and compare --------------------------
 			start = System.nanoTime();
-			int[][] decoded       = decode(coded);
-			double  decodeSeconds = (System.nanoTime() - start) / 1e9;
-			long    different     = 0;
+			int[][] decoded        = decode(coded);
+			double  decode_seconds = (System.nanoTime() - start) / 1e9;
+			long    different      = 0;
 			for(int c = 0; c < channels; c++)
 				for(int k = 0; k < width * height; k++)
 					if(decoded[c][k] != pixels[c][k]) different++;
 			if(different == 0)
-				System.out.println(String.format("Decoded in %.1f s: every sample the same.", decodeSeconds));
+				System.out.println(String.format("Decoded in %.1f s: every sample the same.", decode_seconds));
 			else
-				System.out.println(String.format("Decoded in %.1f s: %,d samples DIFFERENT.", decodeSeconds, different));
+				System.out.println(String.format("Decoded in %.1f s: %,d samples DIFFERENT.", decode_seconds, different));
 			return;
 		}
 
@@ -201,12 +201,12 @@ public class LeastSquaresCoder
 					transparency = Transparency.TRANSLUCENT;
 				else
 					transparency = Transparency.OPAQUE;
-				int sampleType;
+				int sample_type;
 				if(bits == 8)
-					sampleType = DataBuffer.TYPE_BYTE;
+					sample_type = DataBuffer.TYPE_BYTE;
 				else
-					sampleType = DataBuffer.TYPE_USHORT;
-				ComponentColorModel model = new ComponentColorModel(space, alpha, false, transparency, sampleType);
+					sample_type = DataBuffer.TYPE_USHORT;
+				ComponentColorModel model = new ComponentColorModel(space, alpha, false, transparency, sample_type);
 				image = new BufferedImage(model, model.createCompatibleWritableRaster(width, height), false, null);
 			}
 			WritableRaster raster = image.getRaster();
@@ -276,21 +276,21 @@ public class LeastSquaresCoder
 
 		// The adaptive tables: for each channel and context, counts for the
 		// sizes, and counts for the sign. Every count starts at 1.
-		int[][][] sizeCount = new int[channels][CONTEXTS][SIZES];
-		int[][]   sizeTotal = new int[channels][CONTEXTS];
-		int[][][] signCount = new int[channels][CONTEXTS][2];
+		int[][][] size_count = new int[channels][CONTEXTS][SIZES];
+		int[][]   size_total = new int[channels][CONTEXTS];
+		int[][][] sign_count = new int[channels][CONTEXTS][2];
 		for(int c = 0; c < channels; c++)
 			for(int x = 0; x < CONTEXTS; x++)
 			{
-				java.util.Arrays.fill(sizeCount[c][x], 1);
-				sizeTotal[c][x]    = SIZES;
-				signCount[c][x][0] = signCount[c][x][1] = 1;
+				java.util.Arrays.fill(size_count[c][x], 1);
+				size_total[c][x]    = SIZES;
+				sign_count[c][x][0] = sign_count[c][x][1] = 1;
 			}
 
 		// The arithmetic coder's state, and its output a bit at a time.
 		long low = 0, high = TOP;
 		int pending = 0;
-		int outByte = 0, outBits = 0;
+		int out_byte = 0, out_bits = 0;
 
 		// The least-squares fit's working space (see predict).
 		int        features = 7 + 3 * (channels - 1);
@@ -326,15 +326,15 @@ public class LeastSquaresCoder
 						long from, to, total;
 						if(s == 0)
 						{
-							int[] count = sizeCount[c][context];
+							int[] count = size_count[c][context];
 							from = 0;
 							for(int i = 0; i < size; i++) from += count[i];
 							to    = from + count[size];
-							total = sizeTotal[c][context];
+							total = size_total[c][context];
 						}
 						else if(s == 1)
 						{
-							int[] count = signCount[c][context];
+							int[] count = sign_count[c][context];
 							if(error > 0)
 							{
 								from = 0;          // + is the first share
@@ -359,16 +359,20 @@ public class LeastSquaresCoder
 						long range = high - low + 1;
 						high = low + range * to / total - 1;
 						low  = low + range * from / total;
-						while(true)
+						// Double the interval as long as it fits in a half: the lower
+						// half (the next bit is 0), the upper half (1), or the middle
+						// half (not known yet: pending).
+						boolean fits_in_a_half = true;
+						while(fits_in_a_half)
 						{
-							int out;
+							int settled = -1;   // the bit this doubling settles, if any
 							if(high < HALF)
-								out = 0;
+								settled = 0;
 							else if(low >= HALF)
 							{
-								out   = 1;
-								low  -= HALF;
-								high -= HALF;
+								settled  = 1;
+								low     -= HALF;
+								high    -= HALF;
 							}
 							else if(low >= QUARTER && high < THREE_QUARTERS)
 							{
@@ -376,51 +380,60 @@ public class LeastSquaresCoder
 								pending++;
 								low  -= QUARTER;
 								high -= QUARTER;
-								low   = 2 * low;
-								high  = 2 * high + 1;
-								continue;
 							}
 							else
-								break;
-							// Send the bit, then the pending ones, each its opposite.
-							for(int p = 0; p <= pending; p++)
 							{
-								int bit;
-								if(p == 0)
-									bit = out;
-								else
-									bit = 1 - out;
-								outByte = (outByte << 1) | bit;
-								outBits++;
-								if(outBits == 8)
-								{
-									bytes.write(outByte);
-									outByte = 0;
-									outBits = 0;
-								}
+								// It fits in none of the three halves: it crosses the
+								// middle and a quarter point (so it's wider than a quarter
+								// of the range). No bit is settled yet; stop until the
+								// next symbol narrows it.
+								fits_in_a_half = false;
 							}
-							pending = 0;
-							low     = 2 * low;
-							high    = 2 * high + 1;
+							if(settled >= 0)
+							{
+								// Send the bit, then the pending ones, each its opposite.
+								for(int p = 0; p <= pending; p++)
+								{
+									int bit;
+									if(p == 0)
+										bit = settled;
+									else
+										bit = 1 - settled;
+									out_byte = (out_byte << 1) | bit;
+									out_bits++;
+									if(out_bits == 8)
+									{
+										bytes.write(out_byte);
+										out_byte = 0;
+										out_bits = 0;
+									}
+								}
+								pending = 0;
+							}
+							if(fits_in_a_half)
+							{
+								low  = 2 * low;
+								high = 2 * high + 1;
+							}
 						}
 					}
 
 					// ---- Learn: the tables count what was coded ---------------
-					int[] count = sizeCount[c][context];
-					count[size]           += 32;
-					sizeTotal[c][context] += 32;
-					if(sizeTotal[c][context] > LIMIT)
+					int[] count = size_count[c][context];
+					count[size]            += 32;
+					size_total[c][context] += 32;
+					if(size_total[c][context] > LIMIT)
 					{
-						sizeTotal[c][context] = 0;
+						size_total[c][context] = 0;
 						for(int i = 0; i < SIZES; i++)
 						{
-							count[i]               = (count[i] + 1) / 2;
-							sizeTotal[c][context] += count[i];
+							count[i]                = (count[i] + 1) / 2;
+							size_total[c][context] += count[i];
 						}
 					}
 					if(size > 0)
 					{
-						int[] sign = signCount[c][context];
+						int[] sign = sign_count[c][context];
 						if(error > 0)
 							sign[0] += 32;
 						else
@@ -448,17 +461,17 @@ public class LeastSquaresCoder
 				bit = last;
 			else
 				bit = 1 - last;
-			outByte = (outByte << 1) | bit;
-			outBits++;
-			if(outBits == 8)
+			out_byte = (out_byte << 1) | bit;
+			out_bits++;
+			if(out_bits == 8)
 			{
-				bytes.write(outByte);
-				outByte = 0;
-				outBits = 0;
+				bytes.write(out_byte);
+				out_byte = 0;
+				out_bits = 0;
 			}
 		}
-		if(outBits > 0)
-			bytes.write(outByte << (8 - outBits));   // (the decoder reads zeros past the end)
+		if(out_bits > 0)
+			bytes.write(out_byte << (8 - out_bits));   // (the decoder reads zeros past the end)
 		return bytes.toByteArray();
 	}
 
@@ -479,28 +492,28 @@ public class LeastSquaresCoder
 		int[][] pixels = new int[channels][width * height];
 		int[][] errors = new int[channels][width * height];
 
-		int[][][] sizeCount = new int[channels][CONTEXTS][SIZES];
-		int[][]   sizeTotal = new int[channels][CONTEXTS];
-		int[][][] signCount = new int[channels][CONTEXTS][2];
+		int[][][] size_count = new int[channels][CONTEXTS][SIZES];
+		int[][]   size_total = new int[channels][CONTEXTS];
+		int[][][] sign_count = new int[channels][CONTEXTS][2];
 		for(int c = 0; c < channels; c++)
 			for(int x = 0; x < CONTEXTS; x++)
 			{
-				java.util.Arrays.fill(sizeCount[c][x], 1);
-				sizeTotal[c][x]    = SIZES;
-				signCount[c][x][0] = signCount[c][x][1] = 1;
+				java.util.Arrays.fill(size_count[c][x], 1);
+				size_total[c][x]    = SIZES;
+				sign_count[c][x][0] = sign_count[c][x][1] = 1;
 			}
 
 		// The arithmetic decoder's state: the range, and the 32 bits being read.
 		long low = 0, high = TOP, value = 0;
-		int inBit = 0;   // which bit of the coded bytes comes next, from at
+		int in_bit = 0;   // which bit of the coded bytes comes next, from at
 		for(int i = 0; i < 32; i++)
 		{
 			// The next bit: which byte, which bit of it from the top; 0 past the end.
-			int byteAt = at + inBit / 8, place = 7 - inBit % 8;
+			int byte_at = at + in_bit / 8, place = 7 - in_bit % 8;
 			int bit = 0;
-			if(byteAt < coded.length)
-				bit = (coded[byteAt] >> place) & 1;
-			inBit++;
+			if(byte_at < coded.length)
+				bit = (coded[byte_at] >> place) & 1;
+			in_bit++;
 			value = (value << 1) | bit;
 		}
 
@@ -523,8 +536,8 @@ public class LeastSquaresCoder
 					for(int s = 0; s < symbols; s++)
 					{
 						long total;
-						if(s == 0) total = sizeTotal[c][context];
-						else if(s == 1) total = signCount[c][context][0] + signCount[c][context][1];
+						if(s == 0) total = size_total[c][context];
+						else if(s == 1) total = sign_count[c][context][0] + sign_count[c][context][1];
 						else total = 2;
 
 						// Where value falls in the range, in the table's counts.
@@ -534,7 +547,7 @@ public class LeastSquaresCoder
 						long from, to;
 						if(s == 0)
 						{
-							int[] count = sizeCount[c][context];
+							int[] count = size_count[c][context];
 							from = 0;
 							size = 0;
 							while(from + count[size] <= target)
@@ -551,7 +564,7 @@ public class LeastSquaresCoder
 						}
 						else if(s == 1)
 						{
-							int[] count = signCount[c][context];
+							int[] count = sign_count[c][context];
 							if(target < count[0])
 							{
 								sign = 0;   // +
@@ -576,11 +589,14 @@ public class LeastSquaresCoder
 						// ---- The same narrowing as the encoder's, reading bits in ----
 						high = low + range * to / total - 1;
 						low  = low + range * from / total;
-						while(true)
+						// Double the interval as the encoder did, as long as it fits in
+						// a half, reading the next code bit into value each time.
+						boolean fits_in_a_half = true;
+						while(fits_in_a_half)
 						{
 							if(high < HALF)
 							{
-								// nothing to take off
+								// (the encoder sent a 0)
 							}
 							else if(low >= HALF)
 							{
@@ -595,15 +611,18 @@ public class LeastSquaresCoder
 								value -= QUARTER;
 							}
 							else
-								break;
-							low  = 2 * low;
-							high = 2 * high + 1;
-							int byteAt = at + inBit / 8, place = 7 - inBit % 8;
-							int bit = 0;
-							if(byteAt < coded.length)
-								bit = (coded[byteAt] >> place) & 1;
-							inBit++;
-							value = 2 * value + bit;
+								fits_in_a_half = false;   // (the encoder stopped here too)
+							if(fits_in_a_half)
+							{
+								low  = 2 * low;
+								high = 2 * high + 1;
+								int byte_at = at + in_bit / 8, place = 7 - in_bit % 8;
+								int bit = 0;
+								if(byte_at < coded.length)
+									bit = (coded[byte_at] >> place) & 1;
+								in_bit++;
+								value = 2 * value + bit;
+							}
 						}
 					}
 
@@ -614,21 +633,21 @@ public class LeastSquaresCoder
 					pixels[c][k] = prediction + error;
 
 					// ---- Learn, as the encoder did ----------------------------
-					int[] count = sizeCount[c][context];
-					count[size]           += 32;
-					sizeTotal[c][context] += 32;
-					if(sizeTotal[c][context] > LIMIT)
+					int[] count = size_count[c][context];
+					count[size]            += 32;
+					size_total[c][context] += 32;
+					if(size_total[c][context] > LIMIT)
 					{
-						sizeTotal[c][context] = 0;
+						size_total[c][context] = 0;
 						for(int i = 0; i < SIZES; i++)
 						{
-							count[i]               = (count[i] + 1) / 2;
-							sizeTotal[c][context] += count[i];
+							count[i]                = (count[i] + 1) / 2;
+							size_total[c][context] += count[i];
 						}
 					}
 					if(size > 0)
 					{
-						int[] s = signCount[c][context];
+						int[] s = sign_count[c][context];
 						s[sign] += 32;
 						if(s[0] + s[1] > LIMIT)
 						{
