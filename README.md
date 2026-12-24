@@ -127,6 +127,12 @@ java HorizontalWriter in.png out.hz [threads]
 java HorizontalReader in.hz out.png [original.png] [threads]
 java HorizontalWriter2 in.png out.hz2 [threads]
 java HorizontalReader2 in.hz2 out.png [original.png] [threads]
+java AverageWriter in.png out.av [threads]
+java AverageReader in.av out.png [original.png] [threads]
+java AverageWriter2 in.png out.av2 [threads]
+java AverageReader2 in.av2 out.png [original.png] [threads]
+java AverageWriter3 in.png out.av3 [threads]
+java AverageReader3 in.av3 out.png [original.png] [threads]
 java LeastSquaresWriter in.png out.lsa [threads]
 java LeastSquaresReader in.lsa out.png [original.png] [threads]
 java LeastSquaresWriter2 in.png out.lsh [threads]
@@ -167,6 +173,22 @@ sent as they are; the reader decodes a symbol with one lookup in a table of
 4096 (format HZH1). On chapel.png they code about 2.5 times and decode about
 3 times as fast as the range coder, for a file 1% bigger (2.8% on an 8-bit A7
 frame, 0.4% on a 16-bit one).
+
+**AverageWriter** and **AverageReader** (range coder, format AVD1),
+**AverageWriter2** and **AverageReader2** (Huffman, AVD2) and
+**AverageWriter3** and **AverageReader3** (tANS, AVD3, see
+LeastSquaresWriter3) are the Horizontal programs with a better prediction,
+the average of the pixel to the left and the one above (rounded down, as
+PNG's Average filter but on whole samples), and channel differences: in a
+colour image R and B are coded as their error less G's error at the same
+pixel (the channels' errors move together, with a correlation of about 0.9
+to 0.95 on photos), and the reader decodes each band's G first. On five
+photos the range coder and tANS give files 9% to 23% smaller than PNG's
+(chapel.png 0.382 against PNG's 0.494; ducks.png 0.363 against 0.454; the
+average alone, without the differences, 0.555 and 0.494). Huffman is 1% to
+11% bigger. The tANS reader decodes about as fast as the Huffman one, and
+three times as fast as the range coder (chapel.png, two threads: 0.21 s,
+0.19 s, 0.52 s).
 
 **LeastSquaresWriter** and **LeastSquaresReader** (range coder, format LSA1),
 and **LeastSquaresWriter2** and **LeastSquaresReader2** (Huffman, LSH1),
