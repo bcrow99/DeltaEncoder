@@ -217,6 +217,34 @@ forwards. On five photos (crops of 1024 pixels) it matches the range coder
 to within 0.3% (chapel 0.3237 against 0.3238; quail 0.2010 against 0.2007,
 where Huffman gives 0.2506).
 
+## JPEGs to compare with
+
+`java JpegWriter in out_folder [quality ...] [--444]` makes JPEGs from 8-bit
+PNGs (one, or a folder of them, such as Demosaicer's name_srgb8.png files)
+with Java's own writer, at each quality (0 to 100, the Independent JPEG
+Group's scale; 10, 25, 50 and 75 by default), with optimized Huffman
+tables; the colour at half resolution (4:2:0, as most JPEGs), or with
+--444 at full resolution. For each it prints, and adds to
+out_folder/jpeg_results.csv, its compression rate (the JPEG's size / the
+raw samples') and how close it is to the PNG once read back: PSNR, the
+largest error in any sample, and SSIM (of the brightness, with the usual
+11 x 11 Gaussian window). On an A7 IV frame: quality 25 gives a rate of
+0.017 at 30.8 dB (SSIM 0.916), quality 75 0.044 at 33.7 dB (0.971); the
+largest errors are 170 to 220 at any quality, from a few sharp coloured
+edges.
+
+**LS_Writer** and **LS_Reader** are LeastSquaresWriter3/Reader3
+(least-squares prediction, tANS) with GenericWriter's quantizing switches,
+done with its code so a setting means the same in both: `java LS_Writer
+in.png out.lss [--pixel N] [--colour N] [--smooth B A [B A B A]]` smooths
+(SmoothMapper: bilateral and anisotropic levels for all channels, or for G,
+G-R and G-B), makes the image smaller (Pixel Resolution 0 to 10, up to half
+each way), drops low bits (Colour Resolution), then codes what's left; all
+0 is lossless. `java LS_Reader in.lss out.png [original.png]` decodes it,
+makes it full size and shifts the bits back as GenericReader does, and given
+the original prints, and adds to ls_results.csv beside the PNG, the same
+figures as JpegWriter (the same columns as jpeg_results.csv).
+
 ## Reading raw camera files
 
 ArwReader reads the raw sensor values from a Sony ARW file in Java alone (no
