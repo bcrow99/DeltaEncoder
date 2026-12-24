@@ -39,7 +39,7 @@ import javax.swing.WindowConstants;
  * In windows: java Demosaicer [file.ARW | file.dng]. A raw file chosen (or
  * named) is read and shown in a window of its own, upright, in sRGB with the
  * camera's white balance. File &gt; Save... asks which values to write (the
- * camera's colours as they are, white-balanced, or sRGB), whether to turn the
+ * camera's colours as they are, white-balanced, sRGB, or sRGB in 8 bits), whether to turn the
  * image upright (as the camera says it was held), and where, then writes the
  * PNG; File &gt; Open... opens another file in another window; File &gt;
  * Convert Folder... converts every ARW and DNG in a folder (the same
@@ -47,15 +47,16 @@ import javax.swing.WindowConstants;
  * how far it has got. What's done is shown in the windows' titles and
  * printed.
  * <p>
- * From the command line: java Demosaicer in out [--white-balance | --srgb]
- * [--as-stored]. in is a raw file or a folder of them, out the PNG to write
+ * From the command line: java Demosaicer in out [--white-balance | --srgb |
+ * --srgb8] [--as-stored]. in is a raw file or a folder of them, out the PNG to write
  * or a folder for the PNGs (made if it isn't there). By default the camera's
  * own linear colours, turned upright; --white-balance also applies the
- * camera's white balance; --srgb gives standard sRGB; --as-stored leaves the
+ * camera's white balance; --srgb gives standard sRGB, and --srgb8 the same
+ * in 8 bits (as a JPEG holds); --as-stored leaves the
  * image as the sensor recorded it.
  * <p>
  * A folder's PNGs are named after the raw files: name.png, name_wb.png
- * (white-balanced) or name_srgb.png.
+ * (white-balanced), name_srgb.png or name_srgb8.png.
  */
 public class Demosaicer
 {
@@ -173,11 +174,11 @@ public class Demosaicer
         }
     }
 
-    /** The PNG's name for a raw file: name.png, name_wb.png or name_srgb.png. */
+    /** The PNG's name for a raw file: name.png, name_wb.png, name_srgb.png or name_srgb8.png. */
     static String pngName(String rawPath, int which)
     {
         String base = new File(rawPath).getName().replaceFirst("(?i)\\.(arw|dng)$", "");
-        return base + (which == ArwDemosaic.SRGB ? "_srgb" : which == ArwDemosaic.WHITE_BALANCED ? "_wb" : "") + ".png";
+        return base + (which == ArwDemosaic.SRGB8 ? "_srgb8" : which == ArwDemosaic.SRGB ? "_srgb" : which == ArwDemosaic.WHITE_BALANCED ? "_wb" : "") + ".png";
     }
 
     /** Why a file failed, without its path again at the front (the readers' messages start with it). */
@@ -212,13 +213,15 @@ public class Demosaicer
                 which = ArwDemosaic.WHITE_BALANCED;
             else if (args[i].equals("--srgb"))
                 which = ArwDemosaic.SRGB;
+            else if (args[i].equals("--srgb8"))
+                which = ArwDemosaic.SRGB8;
             else if (args[i].equals("--as-stored"))
                 turn = false;
             else
             {
                 System.out.println("Unknown option " + args[i]);
                 System.out.println("Usage: java Demosaicer [file]   (in windows)");
-                System.out.println("       java Demosaicer in out [--white-balance | --srgb] [--as-stored]");
+                System.out.println("       java Demosaicer in out [--white-balance | --srgb | --srgb8] [--as-stored]");
                 return 1;
             }
         }
@@ -384,9 +387,9 @@ public class Demosaicer
         panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
         panel.add(new JLabel("The values to write:"));
         ButtonGroup group = new ButtonGroup();
-        JRadioButton[] choice = new JRadioButton[3];
+        JRadioButton[] choice = new JRadioButton[ArwDemosaic.OUTPUT_NAMES.length];
         int[] chosen = {output};
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < choice.length; i++)
         {
             int which = i;
             choice[i] = new JRadioButton(ArwDemosaic.OUTPUT_NAMES[i], output == i);
@@ -401,9 +404,13 @@ public class Demosaicer
             {
                 choice[ArwDemosaic.WHITE_BALANCED].setEnabled(false);
                 choice[ArwDemosaic.SRGB].setEnabled(false);
+                choice[ArwDemosaic.SRGB8].setEnabled(false);
             }
             if (raw.srgbFromCamera() == null)
+            {
                 choice[ArwDemosaic.SRGB].setEnabled(false);
+                choice[ArwDemosaic.SRGB8].setEnabled(false);
+            }
             if (!choice[chosen[0]].isEnabled())
             {
                 chosen[0] = ArwDemosaic.CAMERA;

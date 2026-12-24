@@ -87,14 +87,15 @@ public class DngDemosaic
      *
      * @param dng     the values, as read
      * @param path    the PNG to write
-     * @param output  ArwDemosaic.CAMERA, WHITE_BALANCED or SRGB
+     * @param output  ArwDemosaic.CAMERA, WHITE_BALANCED, SRGB or SRGB8
      * @param upright true to turn the image as the camera says it was held
      * @return what was written, in words
      * @throws IOException if the PNG can't be written, or the file lacks what the output needs
      */
     public static String convert(DngReader dng, String path, int output, boolean upright) throws IOException
     {
-        boolean srgb = output == ArwDemosaic.SRGB, balance = output == ArwDemosaic.WHITE_BALANCED;
+        boolean srgb = output == ArwDemosaic.SRGB || output == ArwDemosaic.SRGB8, balance = output == ArwDemosaic.WHITE_BALANCED;
+        boolean eight = output == ArwDemosaic.SRGB8;
         double[][] matrix = dng.cameraFromXyz != null ? ArwDemosaic.srgbFromCamera(dng.cameraFromXyz) : null;
         if (srgb && matrix == null)
             throw new IOException("the file has no colour matrix; the camera's own colours can still be written");
@@ -109,7 +110,8 @@ public class DngDemosaic
         text.put("Source", dng.model);
         text.put("Software", "DngDemosaic (DeltaEncoder)");
         dng.exif.putText(text);
-        text.put("Description", srgb ? "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied"
+        text.put("Description", eight ? "sRGB, 8-bit: camera white balance, colour matrix and sRGB curve applied; the 16-bit values rounded"
+                : srgb ? "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied"
                 : "Camera RGB, linear, " + (dng.isMosaic() ? "demosaiced" : "linear raw (demosaiced by the camera)")
                   + "; black level subtracted" + (dng.gainMaps > 0 ? ", lens shading (GainMap) applied" : "")
                   + (balance ? ", camera white balance applied" : ", no white balance applied")
@@ -158,9 +160,11 @@ public class DngDemosaic
                 height = dng.cropWidth;
             }
         }
-        ArwDemosaic.writePng(path, rgb, width, height, scale, srgb, profile, text);
+        if (eight)
+            rgb = ArwDemosaic.toEightBits(rgb);
+        ArwDemosaic.writePng(path, rgb, width, height, scale, srgb, profile, text, eight ? 8 : 16);
         return String.format("%s: %d x %d, %s", path, width, height,
-                srgb ? "sRGB" : balance ? "camera colours, linear, white-balanced" : "camera colours, linear");
+                eight ? "sRGB, 8 bits" : srgb ? "sRGB" : balance ? "camera colours, linear, white-balanced" : "camera colours, linear");
     }
 
     /** A number as written in the text entries: whole numbers without a fraction. */
@@ -170,12 +174,12 @@ public class DngDemosaic
     }
 
     /**
-     * java DngDemosaic file.dng out.png [--white-balance | --srgb]: a DNG into
+     * java DngDemosaic file.dng out.png [--white-balance | --srgb | --srgb8]: a DNG into
      * a 16-bit PNG. By default the camera's own linear colours (black level
      * off, lens shading applied), plus an ICC profile and text entries saying
      * how to show them; --white-balance also applies the camera's white
      * balance; --srgb gives standard sRGB (white balance, colour matrix and
-     * sRGB curve).
+     * sRGB curve), and --srgb8 the same in 8 bits.
      *
      * @param args the DNG file, the PNG to write, and an option
      * @throws IOException if a file can't be read or written
@@ -184,7 +188,7 @@ public class DngDemosaic
     {
         if (args.length < 2)
         {
-            System.out.println("Usage: java DngDemosaic file.dng out.png [--white-balance | --srgb]");
+            System.out.println("Usage: java DngDemosaic file.dng out.png [--white-balance | --srgb | --srgb8]");
             return;
         }
         int output = ArwDemosaic.CAMERA;
@@ -194,6 +198,8 @@ public class DngDemosaic
                 output = ArwDemosaic.WHITE_BALANCED;
             else if (args[i].equals("--srgb"))
                 output = ArwDemosaic.SRGB;
+            else if (args[i].equals("--srgb8"))
+                output = ArwDemosaic.SRGB8;
             else
             {
                 System.out.println("Unknown option " + args[i]);

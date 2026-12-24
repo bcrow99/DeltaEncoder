@@ -231,12 +231,123 @@ public class ArwDemosaic
 
     /**
      * Camera colour matrices by model: XYZ (D65) to the camera's colours,
-     * times 10000, as Adobe's DNG Converter has them (and LibRaw uses).
+     * times 10000, as Adobe's DNG Converter has them; Sony's cameras, from
+     * LibRaw's table (src/tables/colordata.cpp), in its order. As in LibRaw, a
+     * model takes the first entry its name starts with, so "DSC-RX100M" covers
+     * the RX100 II to V, and the RX100 VI's own entry comes before it. (The
+     * DSC-F828, with four colours, is left out.)
      */
-    private static final java.util.Map<String, int[]> CAMERA_FROM_XYZ = new java.util.HashMap<>();
-    static
+    private static final Matrix[] CAMERA_FROM_XYZ = {
+        new Matrix("DSC-R1", 8512, -2641, -694, -8042, 15670, 2526, -1821, 2117, 7414),
+        new Matrix("DSC-V3", 7511, -2571, -692, -7894, 15088, 3060, -948, 1111, 8128),
+        new Matrix("DSC-HX9", 13076, -5686, -1481, -4027, 12851, 1251, -167, 725, 4937),
+        new Matrix("ZV-1", 8280, -2987, -703, -3531, 11645, 2133, -550, 1542, 5312),
+        new Matrix("ZV-E10M2", 6972, -2408, -600, -4330, 12101, 2515, -388, 1277, 5847),
+        new Matrix("ZV-E10", 6355, -2067, -490, -3653, 11542, 2400, -406, 1258, 5506),
+        new Matrix("ZV-E1", 6912, -2127, -469, -4470, 12175, 2587, -398, 1478, 6492),
+        new Matrix("DSC-RX100M7", 10315, -4390, -937, -4859, 12734, 2365, -734, 1537, 5997),
+        new Matrix("DSC-RX100M6", 7325, -2321, -596, -3494, 11674, 2055, -668, 1562, 5031),
+        new Matrix("DSC-RX100M5A", 11176, -4700, -965, -4004, 12184, 2032, -763, 1726, 5876),
+        new Matrix("DSC-RX100M", 6596, -2079, -562, -4782, 13016, 1933, -970, 1581, 5181),
+        new Matrix("DSC-RX100", 8651, -2754, -1057, -3464, 12207, 1373, -568, 1398, 4434),
+        new Matrix("DSC-RX10M4", 7699, -2566, -629, -2967, 11270, 1928, -378, 1286, 4807),
+        new Matrix("DSC-RX10", 6679, -1825, -745, -5047, 13256, 1953, -1580, 2422, 5183),
+        new Matrix("DSC-RX1RM3", 9034, -3490, -777, -4004, 11841, 2448, -484, 1352, 5552),
+        new Matrix("DSC-RX1RM2", 6629, -1900, -483, -4618, 12349, 2550, -622, 1381, 6514),
+        new Matrix("DSC-RX1R", 6344, -1612, -462, -4863, 12477, 2681, -865, 1786, 6899),
+        new Matrix("DSC-RX1", 6344, -1612, -462, -4863, 12477, 2681, -865, 1786, 6899),
+        new Matrix("DSC-RX0", 9396, -3507, -843, -2497, 11111, 1572, -343, 1355, 5089),
+        new Matrix("DSLR-A290", 6038, -1484, -579, -9145, 16746, 2512, -875, 746, 7218),
+        new Matrix("DSLR-A2", 9847, -3091, -928, -8485, 16345, 2225, -715, 595, 7103),
+        new Matrix("DSLR-A300", 9847, -3091, -928, -8485, 16345, 2225, -715, 595, 7103),
+        new Matrix("DSLR-A330", 9847, -3091, -929, -8485, 16346, 2225, -714, 595, 7103),
+        new Matrix("DSLR-A3", 6038, -1484, -579, -9145, 16746, 2512, -875, 746, 7218),
+        new Matrix("DSLR-A450", 4950, -580, -103, -5228, 12542, 3029, -709, 1435, 7371),
+        new Matrix("DSLR-A580", 5932, -1492, -411, -4813, 12285, 2856, -741, 1524, 6739),
+        new Matrix("DSLR-A500", 6046, -1127, -278, -5574, 13076, 2786, -691, 1419, 7625),
+        new Matrix("DSLR-A5", 4950, -580, -103, -5228, 12542, 3029, -709, 1435, 7371),
+        new Matrix("DSLR-A700", 5775, -805, -359, -8574, 16295, 2391, -1943, 2341, 7249),
+        new Matrix("DSLR-A850", 5413, -1162, -365, -5665, 13098, 2866, -608, 1179, 8440),
+        new Matrix("DSLR-A900", 5209, -1072, -397, -8845, 16120, 2919, -1618, 1803, 8654),
+        new Matrix("DSLR-A", 5209, -1072, -397, -8845, 16120, 2919, -1618, 1803, 8654),
+        new Matrix("ILCA-68", 6435, -1903, -536, -4722, 12449, 2550, -663, 1363, 6517),
+        new Matrix("ILCA-77M2", 5991, -1732, -443, -4100, 11989, 2381, -704, 1467, 5992),
+        new Matrix("ILCA-99M2", 6660, -1918, -471, -4613, 12398, 2485, -649, 1433, 6447),
+        new Matrix("ILCE-1M2", 10058, -4074, -932, -4777, 12731, 2274, -544, 1282, 6102),
+        new Matrix("ILCE-1", 8161, -2947, -739, -4811, 12668, 2389, -437, 1229, 6524),
+        new Matrix("ILCE-7RM6", 11765, -5595, -1192, -3689, 11507, 2485, 51, 681, 5731),
+        new Matrix("ILCE-7RM5", 8200, -2976, -719, -4296, 12053, 2532, -429, 1282, 5774),
+        new Matrix("ILCE-7RM4", 7662, -2686, -660, -5240, 12965, 2530, -796, 1508, 6167),
+        new Matrix("ILCE-7RM3", 6640, -1847, -503, -5238, 13010, 2474, -993, 1673, 6527),
+        new Matrix("ILCE-7RM2", 6629, -1900, -483, -4618, 12349, 2550, -622, 1381, 6514),
+        new Matrix("ILCE-7R", 4913, -541, -202, -6130, 13513, 2906, -1564, 2151, 7183),
+        new Matrix("ILCE-7SM3", 6912, -2127, -469, -4470, 12175, 2587, -398, 1478, 6492),
+        new Matrix("ILCE-7S", 5838, -1430, -246, -3497, 11477, 2297, -748, 1885, 5778),
+        new Matrix("ILCE-7CR", 8200, -2976, -719, -4296, 12053, 2532, -429, 1282, 5774),
+        new Matrix("ILCE-7CM2", 7460, -2365, -588, -5687, 13442, 2474, -624, 1156, 6584),
+        new Matrix("ILCE-7C", 7374, -2389, -551, -5435, 13162, 2519, -1006, 1795, 6552),
+        new Matrix("ILCE-7M5", 9089, -3577, -787, -3563, 11326, 2557, -114, 928, 5904),
+        new Matrix("ILCE-7M4", 7460, -2365, -588, -5687, 13442, 2474, -624, 1156, 6584),
+        new Matrix("ILCE-7M3", 7374, -2389, -551, -5435, 13162, 2519, -1006, 1795, 6552),
+        new Matrix("ILCE-7", 5271, -712, -347, -6153, 13653, 2763, -1601, 2366, 7242),
+        new Matrix("ILCE-9M3", 9811, -3908, -752, -3704, 11577, 2417, -73, 950, 5980),
+        new Matrix("ILCE-9", 6389, -1703, -378, -4562, 12265, 2587, -670, 1489, 6550),
+        new Matrix("ILCE-6100", 7657, -2847, -607, -4083, 11966, 2389, -684, 1418, 5844),
+        new Matrix("ILCE-6300", 5973, -1695, -419, -3826, 11797, 2293, -639, 1398, 5789),
+        new Matrix("ILCE-6400", 7657, -2847, -607, -4083, 11966, 2389, -684, 1418, 5844),
+        new Matrix("ILCE-6500", 5973, -1695, -419, -3826, 11797, 2293, -639, 1398, 5789),
+        new Matrix("ILCE-6600", 7657, -2847, -607, -4083, 11966, 2389, -684, 1418, 5844),
+        new Matrix("ILCE-6700", 6972, -2408, -600, -4330, 12101, 2515, -388, 1277, 5847),
+        new Matrix("ILCE-", 5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701),
+        new Matrix("ILME-FX2", 7460, -2365, -588, -5687, 13442, 2474, -624, 1156, 6584),
+        new Matrix("ILME-FX30", 6972, -2408, -600, -4330, 12101, 2515, -388, 1277, 5847),
+        new Matrix("ILME-FX3", 6912, -2127, -469, -4470, 12175, 2587, -398, 1478, 6492),
+        new Matrix("ILX-LR1", 8200, -2976, -719, -4296, 12053, 2532, -429, 1282, 5774),
+        new Matrix("NEX-5N", 5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701),
+        new Matrix("NEX-5R", 6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615),
+        new Matrix("NEX-5T", 6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615),
+        new Matrix("NEX-5", 6549, -1550, -436, -4880, 12435, 2753, -854, 1868, 6976),
+        new Matrix("NEX-3N", 6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615),
+        new Matrix("NEX-3", 6549, -1550, -436, -4880, 12435, 2753, -854, 1868, 6976),
+        new Matrix("NEX-6", 6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615),
+        new Matrix("NEX-7", 5491, -1192, -363, -4951, 12342, 2948, -911, 1722, 7192),
+        new Matrix("NEX-VG30", 6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615),
+        new Matrix("NEX-VG900", 6344, -1612, -462, -4863, 12477, 2681, -865, 1786, 6899),
+        new Matrix("NEX-", 5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701),
+        new Matrix("SLT-A33", 6069, -1221, -366, -5221, 12779, 2734, -1024, 2066, 6834),
+        new Matrix("SLT-A35", 5986, -1618, -415, -4557, 11820, 3120, -681, 1404, 6971),
+        new Matrix("SLT-A37", 5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701),
+        new Matrix("SLT-A55", 5932, -1492, -411, -4813, 12285, 2856, -741, 1524, 6739),
+        new Matrix("SLT-A5", 5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701),
+        new Matrix("SLT-A65", 5491, -1192, -363, -4951, 12342, 2948, -911, 1722, 7192),
+        new Matrix("SLT-A77", 5491, -1192, -363, -4951, 12342, 2948, -911, 1722, 7192),
+        new Matrix("SLT-A99", 6344, -1612, -462, -4863, 12477, 2681, -865, 1786, 6899),
+        new Matrix("SLT-A", 5986, -1618, -415, -4557, 11820, 3120, -681, 1404, 6971),
+        new Matrix("MODEL-NAME", 5491, -1192, -363, -4951, 12342, 2948, -911, 1722, 7192)
+    };
+
+    /** A camera's entry in the table: the start of its model name, and its 9 numbers. */
+    private static class Matrix
     {
-        CAMERA_FROM_XYZ.put("ILCE-7M4", new int[] {7460, -2365, -588, -5687, 13442, 2474, -624, 1156, 6584});
+        final String model;
+        final int[]  coefficients;
+
+        Matrix(String model, int... coefficients)
+        {
+            this.model        = model;
+            this.coefficients = coefficients;
+        }
+    }
+
+    /** The table's matrix for a model: the first entry the name starts with; null if none. */
+    private static int[] tableEntry(String model)
+    {
+        if (model == null)
+            return null;
+        for (Matrix entry : CAMERA_FROM_XYZ)
+            if (model.startsWith(entry.model))
+                return entry.coefficients.clone();
+        return null;
     }
 
     /** sRGB's (and BT.709's) red, green and blue in XYZ, D65 white. */
@@ -255,7 +366,7 @@ public class ArwDemosaic
      */
     public static double[][] srgbFromCamera(String model)
     {
-        int[] coefficients = CAMERA_FROM_XYZ.get(model);
+        int[] coefficients = tableEntry(model);
         if (coefficients == null)
             return null;
         double[] cameraFromXyz = new double[9];
@@ -310,8 +421,7 @@ public class ArwDemosaic
      */
     public static int[] cameraFromXyz(String model)
     {
-        int[] coefficients = CAMERA_FROM_XYZ.get(model);
-        return coefficients == null ? null : coefficients.clone();
+        return tableEntry(model);
     }
 
     /** Bradford adaptation from D65 to D50, the white of ICC profiles. */
@@ -529,6 +639,28 @@ public class ArwDemosaic
     public static void writePng(String path, short[][] rgb, int width, int height, int scale, boolean srgb,
                                 byte[] iccProfile, java.util.Map<String, String> text) throws IOException
     {
+        writePng(path, rgb, width, height, scale, srgb, iccProfile, text, 16);
+    }
+
+    /**
+     * The same, in 8 or 16 bits a channel (for 8, the values times scale
+     * must fit in 8 bits).
+     *
+     * @param path the PNG file
+     * @param rgb {red, green, blue}, each width * height, row by row
+     * @param width the image width
+     * @param height the image height
+     * @param scale what to multiply each value by
+     * @param srgb true if the values are sRGB (then marked so, and no profile is written)
+     * @param iccProfile a colour profile for the values (from {@link #iccProfile}), or null
+     * @param text keyword and text pairs for tEXt entries, or null
+     * @param bits 8 or 16, the bits a channel
+     * @throws IOException if the file can't be written
+     */
+    public static void writePng(String path, short[][] rgb, int width, int height, int scale, boolean srgb,
+                                byte[] iccProfile, java.util.Map<String, String> text, int bits) throws IOException
+    {
+        int sampleBytes = bits / 8;
         // The pixel data is one zlib stream, deflated in parallel: bands of rows deflated on their own,
         // each ending on a byte boundary (a sync flush), then joined, with the Adler-32 checksums combined.
         int bandRows = 64;
@@ -538,7 +670,7 @@ public class ArwDemosaic
         long[] length = new long[bands];
         IntStream.range(0, bands).parallel().forEach(k -> {
             int first = k * bandRows, last = Math.min(height, first + bandRows);
-            int lineBytes = 1 + width * 6;
+            int lineBytes = 1 + width * 3 * sampleBytes;
             byte[] raw = new byte[(last - first) * lineBytes];
             for (int y = first; y < last; y++)
             {
@@ -550,8 +682,13 @@ public class ArwDemosaic
                     {
                         int v = (rgb[c][y * width + x] & 0xffff) * scale;
                         int above = y > 0 ? (rgb[c][(y - 1) * width + x] & 0xffff) * scale : 0;
-                        raw[at + 1 + x * 6 + c * 2] = (byte) ((v >> 8) - (above >> 8));
-                        raw[at + 2 + x * 6 + c * 2] = (byte) (v - above);
+                        if (sampleBytes == 1)
+                            raw[at + 1 + x * 3 + c] = (byte) (v - above);
+                        else
+                        {
+                            raw[at + 1 + x * 6 + c * 2] = (byte) ((v >> 8) - (above >> 8));
+                            raw[at + 2 + x * 6 + c * 2] = (byte) (v - above);
+                        }
                     }
                 }
             }
@@ -594,7 +731,7 @@ public class ArwDemosaic
             DataOutputStream h = new DataOutputStream(header);
             h.writeInt(width);
             h.writeInt(height);
-            h.writeByte(16);   // bits per channel
+            h.writeByte(bits);   // bits per channel
             h.writeByte(2);    // RGB
             h.writeByte(0);    // compression: deflate
             h.writeByte(0);    // filtering: adaptive (per line)
@@ -689,9 +826,32 @@ public class ArwDemosaic
     public static final int WHITE_BALANCED = 1;
     /** What {@link #convert} writes: standard sRGB. */
     public static final int SRGB = 2;
-    /** Names for CAMERA, WHITE_BALANCED and SRGB. */
+    /** What {@link #convert} writes: standard sRGB in 8 bits (SRGB's values, rounded), as a JPEG holds. */
+    public static final int SRGB8 = 3;
+    /** Names for CAMERA, WHITE_BALANCED, SRGB and SRGB8. */
     public static final String[] OUTPUT_NAMES = {
-        "Camera colours, linear (nothing applied)", "Camera colours, linear, white-balanced", "sRGB (white balance, colour matrix, sRGB curve)"};
+        "Camera colours, linear (nothing applied)", "Camera colours, linear, white-balanced", "sRGB (white balance, colour matrix, sRGB curve)",
+        "sRGB in 8 bits (as a JPEG holds)"};
+
+    /**
+     * sRGB's 16-bit values rounded to 8 bits (0 to 65535 to 0 to 255), for
+     * SRGB8.
+     *
+     * @param rgb {red, green, blue}, 16-bit values
+     * @return the 8-bit values, in new arrays
+     */
+    public static short[][] toEightBits(short[][] rgb)
+    {
+        short[][] out = new short[rgb.length][];
+        for (int c = 0; c < rgb.length; c++)
+        {
+            short[] from = rgb[c], to = new short[from.length];
+            for (int i = 0; i < from.length; i++)
+                to[i] = (short) (((from[i] & 0xffff) * 255 + 32767) / 65535);
+            out[c] = to;
+        }
+        return out;
+    }
 
     /**
      * Demosaics an ARW (already read) into a 16-bit PNG, with an ICC profile
@@ -699,10 +859,10 @@ public class ArwDemosaic
      *
      * @param arw    the raw values, as read
      * @param path   the PNG to write
-     * @param output CAMERA, WHITE_BALANCED or SRGB
+     * @param output CAMERA, WHITE_BALANCED, SRGB or SRGB8
      * @return what was written, in words
      * @throws IOException if the PNG can't be written, or the file lacks what the output needs
-     *                     (a colour matrix for SRGB, a white balance for SRGB and WHITE_BALANCED)
+     *                     (a colour matrix for SRGB and SRGB8, a white balance for all but CAMERA)
      */
     public static String convert(ArwReader arw, String path, int output) throws IOException
     {
@@ -714,14 +874,14 @@ public class ArwDemosaic
      *
      * @param arw     the raw values, as read
      * @param path    the PNG to write
-     * @param output  CAMERA, WHITE_BALANCED or SRGB
+     * @param output  CAMERA, WHITE_BALANCED, SRGB or SRGB8
      * @param upright true to turn the image as the camera says it was held
      * @return what was written, in words
      * @throws IOException if the PNG can't be written, or the file lacks what the output needs
      */
     public static String convert(ArwReader arw, String path, int output, boolean upright) throws IOException
     {
-        boolean srgb = output == SRGB, balance = output == WHITE_BALANCED;
+        boolean srgb = output == SRGB || output == SRGB8, balance = output == WHITE_BALANCED, eight = output == SRGB8;
         double[][] matrix = srgbFromCamera(arw.model);
         if (srgb && matrix == null)
             throw new IOException("no colour matrix for " + arw.model + "; the camera's own colours can still be written");
@@ -735,7 +895,8 @@ public class ArwDemosaic
         text.put("Source", arw.model);
         text.put("Software", "ArwDemosaic (DeltaEncoder)");
         arw.exif.putText(text);
-        text.put("Description", srgb ? "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied"
+        text.put("Description", eight ? "sRGB, 8-bit: camera white balance, colour matrix and sRGB curve applied; the 16-bit values rounded"
+                : srgb ? "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied"
                 : "Camera RGB, linear, demosaiced; black level subtracted"
                   + (balance ? ", camera white balance applied" : ", no white balance applied")
                   + "; PNG value = camera value x " + scale);
@@ -774,9 +935,11 @@ public class ArwDemosaic
                 height = arw.cropWidth;
             }
         }
-        writePng(path, rgb, width, height, scale, srgb, profile, text);
+        if (eight)
+            rgb = toEightBits(rgb);
+        writePng(path, rgb, width, height, scale, srgb, profile, text, eight ? 8 : 16);
         return String.format("%s: %d x %d, %s", path, width, height,
-                srgb ? "sRGB" : balance ? "camera colours, linear, white-balanced" : "camera colours, linear");
+                eight ? "sRGB, 8 bits" : srgb ? "sRGB" : balance ? "camera colours, linear, white-balanced" : "camera colours, linear");
     }
 
     /**
@@ -832,12 +995,13 @@ public class ArwDemosaic
     }
 
     /**
-     * java ArwDemosaic file.ARW out.png [--white-balance | --srgb]: demosaics
+     * java ArwDemosaic file.ARW out.png [--white-balance | --srgb | --srgb8]: demosaics
      * an ARW into a 16-bit PNG. By default the camera's own linear colours,
      * with only the black level taken off (values times 4), plus an ICC
      * profile and text entries saying how to show them; --white-balance also
      * applies the camera's white balance; --srgb gives standard sRGB (white
-     * balance, colour matrix and sRGB curve). Demosaicer does the same in
+     * balance, colour matrix and sRGB curve), and --srgb8 the same in 8 bits.
+     * Demosaicer does the same in
      * a window, for ARW and DNG files and folders of them.
      *
      * @param args the ARW file, the PNG to write, and an option
@@ -847,7 +1011,7 @@ public class ArwDemosaic
     {
         if (args.length < 2)
         {
-            System.out.println("Usage: java ArwDemosaic file.ARW out.png [--white-balance | --srgb]");
+            System.out.println("Usage: java ArwDemosaic file.ARW out.png [--white-balance | --srgb | --srgb8]");
             return;
         }
         int output = CAMERA;
@@ -857,6 +1021,8 @@ public class ArwDemosaic
                 output = WHITE_BALANCED;
             else if (args[i].equals("--srgb"))
                 output = SRGB;
+            else if (args[i].equals("--srgb8"))
+                output = SRGB8;
             else
             {
                 System.out.println("Unknown option " + args[i]);
