@@ -245,6 +245,31 @@ makes it full size and shifts the bits back as GenericReader does, and given
 the original prints, and adds to ls_results.csv beside the PNG, the same
 figures as JpegWriter (the same columns as jpeg_results.csv).
 
+**LS_Writer2** and **LS_Reader2** (.ls2 files) are the same with a fourth
+switch, as JPEG has: `--chroma N` (0 to 10, 8-bit colour images) turns red,
+green and blue into brightness and colour differences (YCoCg-R, exact in
+whole numbers) and makes the colour differences smaller (10: half each way,
+as JPEG's 4:2:0); Y is coded as one image and Co and Cg as a second,
+smaller one. On an A7 IV crop, --chroma 10 alone takes the rate from 0.464
+(lossless) to 0.241, at 35.9 dB. `--chroma-colour N` drops N bits from Co
+and Cg (as --colour does from Y; the same as it if not given): with
+--chroma 10 --colour 2, --chroma-colour 4 takes the rate from 0.134 to
+0.106, PSNR from 35.2 to 33.5 dB (beyond 4 the PSNR falls quickly).
+`--near N` quantizes inside the coding, as JPEG-LS's near-lossless mode:
+each prediction error is rounded to a multiple of 2N + 1, and the coding
+goes on with the value as the reader will make it, so every value of Y (or
+of all the channels, without --chroma) comes back within N. It beats
+dropping bits: on the crop, --near 4 gives 0.147 at 40.5 dB with every value
+within 4, where --colour 3 gives 0.185 at 40.5 dB within 7; with --chroma
+10 --chroma-colour 4, --near 2 gives 0.0915 at 33.5 dB (SSIM 0.981), within
+9% of JPEG's quality 90 (0.0844 at 34.2 dB, SSIM 0.981).
+`--chroma-near N` does the same for Co and Cg (in their units, 0 to 510),
+and beats dropping their bits too: with --chroma 10 --near 2,
+--chroma-near 8 gives 0.0866 at 34.4 dB (SSIM 0.981), as JPEG's quality 90
+in size and SSIM, with a better PSNR; --chroma-near 12, 0.0816 at 33.6 dB.
+At heavier compression JPEG still leads (quality 75: 0.048 at SSIM 0.962,
+where LS_Writer2 needs about 0.06).
+
 ## Reading raw camera files
 
 ArwReader reads the raw sensor values from a Sony ARW file in Java alone (no
