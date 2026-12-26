@@ -89,34 +89,39 @@ GenericWriter2 and GenericReader2 are GenericWriter's coding (the
 least-squares deltas, context aware) with LS_Writer2's switches, on their own:
 no Delta or Entropy menu, and a format of their own (Generic 2, 'G' 1). Java
 only so far: GenericWriter's files stay NativeWriter's and generic_writer.py's.
-Its **Quantization** menu has GenericWriter's Pixel Resolution, Color
-Resolution, Smoothing and Error Correction, and:
+Its **Quantization** menu has Pixel Resolution, Pixel Error, Color
+Resolution, a **Chroma** submenu (Chroma Resolution, Chroma Color Resolution,
+Chroma Error), Smoothing and Error Correction. The new ones:
 
 - **Chroma Resolution** (0 to 10, 8-bit images): red, green and blue become
   Y, Co and Cg (YCoCg-R, exact), and Co and Cg are made smaller than Y by the
   same scale as the Pixel Resolution (10: half each way, as JPEG's 4:2:0).
 - **Chroma Color Resolution**: bits dropped from Co and Cg.
-- **Near** (0 to 16): every error kept to at most Near, quantized in the
-  coding's loop as JPEG-LS's near-lossless does, so the fit and the contexts
-  work from the values the reader will rebuild. Without a Chroma Resolution
-  it codes G, then B-G and R-G from G as rebuilt, so each colour is within
-  Near of the original.
-- **Chroma Near** (0 to 40): Near for Co and Cg.
+- **Pixel Error** (0 to 16): each value the coder is given (after the
+  Smoothing and the Pixel and Color Resolutions) comes back within Pixel
+  Error of it, in that value's levels (JPEG-LS's near-lossless, its NEAR).
+  The error is quantized in the coding's loop, so the fit and the contexts
+  work from the values the reader will rebuild. With a Chroma Resolution it's
+  Y's; without one it codes G, then B-G and R-G from G as rebuilt, so each of
+  red, green and blue is within Pixel Error.
+- **Chroma Error** (0 to 40): Pixel Error for Co and Cg.
 
-It starts at Chroma 10, Near 2, Chroma Near 8; with everything at 0 it's
+Chroma Color Resolution and Chroma Error are greyed out while the Chroma
+Resolution is 0 (and for deep images), keeping their values for when it comes
+back. It starts at Chroma 10, Pixel Error 2, Chroma Error 8; with everything at 0 it's
 lossless. Apply does the coding (the preview is the image GenericReader2 will
 decode, and Apply prints the file's size), and Save writes it; Decode Check
 decodes it back. Co and Cg's fits use Y as rebuilt, made their size, and the
-fits' windows grow with Near (Y's radius 10 up to Near 2, then 3 Near + 2; Co
-and Cg's 28 + Chroma Near). Bands and deep images work as in GenericWriter (a
-deep image gets Near, not Chroma).
+fits' windows grow with the errors (Y's radius 10 up to Pixel Error 2, then
+3 Pixel Error + 2; Co and Cg's 28 + Chroma Error). Bands and deep images work as in GenericWriter (a
+deep image gets Pixel Error, not Chroma).
 
 On the backyard2 crops (24 frames, 2048 x 2048, ISO 50 to 3200) the files are
 6-18% smaller than LS_Writer2's at the same settings, and the same quality.
 Against JPEG at the same SSIM (JPEG 4:2:0, qualities 10 to 90): 1.09 times
-JPEG's size at Chroma 10, Near 2, Chroma Near 8 (rate 0.077, SSIM 0.982), 1.17
-at Near 3 and Chroma Near 12, 1.18 at Near 4 and 16, and 1.34 at Near 6 and
-24. At ISO 3200 with Near 4 the files are smaller than JPEG's (0.92).
+JPEG's size at Chroma 10, Pixel Error 2, Chroma Error 8 (rate 0.077, SSIM
+0.982), 1.17 at Pixel Error 3 and Chroma Error 12, 1.18 at 4 and 16, and 1.34
+at 6 and 24. At ISO 3200 with Pixel Error 4 the files are smaller than JPEG's (0.92).
 
 HuffmanWriter2 and HuffmanReader2 have a Huffman coding of their own: the
 deltas (least-squares or average, the **Delta** menu) are coded directly, with

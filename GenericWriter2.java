@@ -22,19 +22,22 @@ import javax.swing.*;
 //        (YCoCg-R, exact), and Co and Cg are made smaller than Y by the same
 //        scale as the Pixel Resolution (10: half each way, as JPEG's 4:2:0).
 //   Chroma Color Resolution: bits dropped from Co and Cg.
-//   Near: each error kept to at most Near, quantized in the coding's loop
-//        (JPEG-LS's near-lossless: the error rounded to a multiple of
-//        2 Near + 1, the value rebuilt at once, so the fit and the contexts use
-//        what the reader will have). Without a Chroma Resolution, G is coded,
-//        then B-G and R-G from G as rebuilt, so every colour is within Near.
-//   Chroma Near: Near for Co and Cg.
+//   Pixel Error: each value the coder is given (after the Smoothing and the
+//        Pixel and Color Resolutions) comes back within Pixel Error of it, in
+//        that value's levels (JPEG-LS's near-lossless, its NEAR: in the code,
+//        near). The error is quantized in the coding's loop, rounded to a
+//        multiple of 2 Pixel Error + 1, and the value rebuilt at once, so the
+//        fit and the contexts use what the reader will have. With a Chroma
+//        Resolution it's Y's; without one, G is coded, then B-G and R-G from G
+//        as rebuilt, so each of red, green and blue is within Pixel Error.
+//   Chroma Error: Pixel Error for Co and Cg (in the code, chroma_near).
 //   Smoothing: as GenericWriter's (SmoothMapper: G, G-R and G-B, each with
 //        its own Bilateral and Anisotropic levels), before the rest.
 //   Error Correction: the preview blended back toward the original (preview
 //        only).
 // With them all 0 the image is coded losslessly. Co and Cg's fits use Y as
 // rebuilt (made their size) in place of the channel before, and the fits'
-// windows grow with Near (lumaRadius, chromaRadius). Apply codes the image,
+// windows grow with the errors (lumaRadius, chromaRadius). Apply codes the image,
 // so the preview is the image GenericReader2 will decode; Save writes what
 // Apply coded (and with File > Decode Check, decodes it back to check).
 //
@@ -43,7 +46,7 @@ import javax.swing.*;
 //
 // Deep images: a 16-bit PNG whose values have more than 8 bits (such as
 // ArwDemosaic's camera colours) is coded at its own precision (DeepImage),
-// as GenericWriter codes it; Near is in its values' units, and there is no
+// as GenericWriter codes it; Pixel Error is in its values' units, and there is no
 // Chroma Resolution. The file starts with DeepImage's prefix.
 //
 // Files are read by GenericReader2. See writeFile for the layout.
@@ -189,6 +192,11 @@ public class GenericWriter2
 	 * The Chroma and Near sliders (Reset moves them).
 	 */
 	JSlider chroma_slider, cshift_slider, near_slider, cnear_slider;
+	/**
+	 * The Chroma Color Resolution's and Chroma Error's menu items: only
+	 * enabled with a Chroma Resolution (updateChromaControls).
+	 */
+	JMenuItem cshift_item, cnear_item;
 	/**
 	 * The Smoothing sliders, G's bilateral and anisotropic, then G-R's, then
 	 * G-B's (Reset moves them).
@@ -336,30 +344,37 @@ public class GenericWriter2
 
 		JMenu quant_menu = new JMenu("Quantization");
 		JSlider[] ss = new JSlider[1];
+		// Pixel Resolution and Pixel Error (near: each value the coder is given
+		// comes back within it, the error quantized in the coding's loop), then
+		// the Color Resolution. Apply codes the image, so the preview is the
+		// image as decoded.
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Resolution", 0, 10, pixel_quant, v -> { pixel_quant = v; apply(); }, ss)); pquant_slider = ss[0];
+		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Error", 0, MAX_NEAR, near, v -> { near = v; apply(); }, ss));
+		near_slider = ss[0];
 		if(pixel_shift > depth - 1) pixel_shift = depth - 1;
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Color Resolution", 0, depth - 1, pixel_shift, v -> { pixel_shift = v; apply(); }, ss)); pshift_slider = ss[0];
-		// Chroma (8-bit images): Y, Co and Cg, Co and Cg smaller and with
-		// their own Color Resolution. Near: each error kept to at most Near,
-		// in the coding's loop (Chroma Near for Co and Cg). Apply codes the
-		// image, so the preview is the image as decoded.
-		JMenuItem chroma_item = ViewerSupport.makeSliderDialog(frame, "Chroma Resolution", 0, 10, chroma, v -> { chroma = v; apply(); }, ss);
+		// Chroma (a submenu, 8-bit images): Y, Co and Cg, Co and Cg smaller
+		// (Chroma Resolution), with their own Color Resolution and their own
+		// Pixel Error (Chroma Error: chroma_near). The last two only do
+		// something with a Chroma Resolution: they're greyed out while it's 0
+		// (updateChromaControls).
+		JMenu chroma_menu = new JMenu("Chroma");
+		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Chroma Resolution", 0, 10, chroma, v -> { chroma = v; updateChromaControls(); apply(); }, ss));
 		chroma_slider = ss[0];
-		JMenuItem cshift_item = ViewerSupport.makeSliderDialog(frame, "Chroma Color Resolution", 0, 8, chroma_shift, v -> { chroma_shift = v; apply(); }, ss);
+		cshift_item   = ViewerSupport.makeSliderDialog(frame, "Chroma Color Resolution", 0, 8, chroma_shift, v -> { chroma_shift = v; apply(); }, ss);
 		cshift_slider = ss[0];
-		quant_menu.add(chroma_item);
-		quant_menu.add(cshift_item);
+		chroma_menu.add(cshift_item);
+		cnear_item    = ViewerSupport.makeSliderDialog(frame, "Chroma Error", 0, MAX_CHROMA_NEAR, chroma_near, v -> { chroma_near = v; apply(); }, ss);
+		cnear_slider  = ss[0];
+		chroma_menu.add(cnear_item);
 		if(deep != null)
 		{
-			chroma_item.setEnabled(false);
-			cshift_item.setEnabled(false);
-			chroma_item.setToolTipText("For 8-bit images");
-			cshift_item.setToolTipText("For 8-bit images");
+			chroma_menu.setEnabled(false);
+			chroma_slider.setEnabled(false);
+			chroma_menu.setToolTipText("For 8-bit images");
 		}
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Near", 0, MAX_NEAR, near, v -> { near = v; apply(); }, ss));
-		near_slider = ss[0];
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Chroma Near", 0, MAX_CHROMA_NEAR, chroma_near, v -> { chroma_near = v; apply(); }, ss));
-		cnear_slider = ss[0];
+		quant_menu.add(chroma_menu);
+		updateChromaControls();
 		// Smoothing (a submenu): the image smoothed before it's quantized
 		// (SmoothMapper): G, G-R and G-B, each opening its two sliders, the
 		// bilateral level and the anisotropic (0: not used).
@@ -423,6 +438,33 @@ public class GenericWriter2
 		view.setImage(original_image);
 		view.show();
 		SwingUtilities.invokeLater(this::apply);
+	}
+
+	// ---- Chroma controls ----------------------------------------------------
+
+	/**
+	 * Enables the Chroma Color Resolution and Chroma Error (their menu items,
+	 * and their sliders, in case their dialogs are open) only when they do
+	 * something: with a Chroma Resolution above 0, on an 8-bit image. Greyed
+	 * out, their tool tips say why; their values are kept for when the Chroma
+	 * Resolution comes back.
+	 */
+	void updateChromaControls()
+	{
+		boolean has_chroma = chroma > 0 && deep == null;
+		String  why        = null;
+		if(deep != null)
+			why = "For 8-bit images";
+		else if(!has_chroma)
+			why = "Set the Chroma Resolution above 0 first";
+		cshift_item.setEnabled(has_chroma);
+		cnear_item.setEnabled(has_chroma);
+		cshift_slider.setEnabled(has_chroma);
+		cnear_slider.setEnabled(has_chroma);
+		cshift_item.setToolTipText(why);
+		cnear_item.setToolTipText(why);
+		cshift_slider.setToolTipText(why);
+		cnear_slider.setToolTipText(why);
 	}
 
 	// ---- Bands --------------------------------------------------------------
@@ -729,11 +771,11 @@ public class GenericWriter2
 		if(coded_chroma > 0)
 		{
 			Part second = parts[1];
-			System.out.println(String.format("Coded Y %d x %d, Near %d; Co and Cg %d x %d, Near %d, %d bits dropped; LS deltas, context aware",
+			System.out.println(String.format("Coded Y %d x %d, Pixel Error %d; Co and Cg %d x %d, Chroma Error %d, %d bits dropped; LS deltas, context aware",
 			                                 first.xdim, first.ydim, near, second.xdim, second.ydim, chroma_near, chroma_shift));
 		}
 		else
-			System.out.println(String.format("Coded %d x %d, Near %d; LS deltas, context aware", first.xdim, first.ydim, near));
+			System.out.println(String.format("Coded %d x %d, Pixel Error %d; LS deltas, context aware", first.xdim, first.ydim, near));
 		if(first.band.length > 1)
 			System.out.println(SimpleWriter.describeBands(first.band.length, first.ydim));
 		System.out.println("Coded in Apply:                   " + ViewerSupport.formatDuration(code_time));

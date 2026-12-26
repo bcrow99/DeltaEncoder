@@ -116,9 +116,9 @@ public class GenericReader2
 				bits = ", " + deep.depth + " bits";
 			System.out.println("Image:        " + xdim + " x " + ydim + bits);
 			if(chroma > 0)
-				System.out.println("Chroma:       Resolution " + chroma + ", " + chroma_shift + " bits dropped; Near " + near + ", Chroma Near " + chroma_near);
+				System.out.println("Chroma:       Resolution " + chroma + ", " + chroma_shift + " bits dropped; Pixel Error " + near + ", Chroma Error " + chroma_near);
 			else
-				System.out.println("Near:         " + near);
+				System.out.println("Pixel Error:  " + near);
 			if(bands > 1)
 				System.out.println(SimpleWriter.describeBands(bands, DeltaMapper.getQuantizedSize(xdim, ydim, pixel_quant)[1]));
 			System.out.println();
