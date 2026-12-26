@@ -31,8 +31,20 @@ public class DeepImage
 {
     /** The prefix's first byte, ahead of the usual coded format. */
     public static final int PREFIX_ID = 'D';
-    /** The prefix's version. */
-    public static final int PREFIX_VERSION = 1;
+    /**
+     * The prefix's version: 2, the coding's contexts see the deltas and values
+     * shifted right by contextShift (about 10-bit sizes: 2-10% smaller files
+     * than 1's); 1 (still read), the contexts see them as they are.
+     */
+    public static final int PREFIX_VERSION = 2;
+    /**
+     * The size, in bits, a deep image's contexts see its values at
+     * (contextShift): the coding's context tables are made for 8-bit
+     * images' deltas, and a 14-bit image's lossless deltas code smallest
+     * seen at about 10 bits (measured on A7 IV files: 8, 9, 10, 11 and 12 bits
+     * tried).
+     */
+    public static final int CONTEXT_BITS = 10;
 
     /** The image's width and height. */
     public final int width, height;
@@ -46,9 +58,12 @@ public class DeepImage
     public final byte[] iccProfile;
     /** The PNG says its values are linear (gamma 1). */
     public final boolean linear;
+    /** The prefix version of the file the image was read from (PREFIX_VERSION for one read from a PNG). */
+    public final int version;
 
-    private DeepImage(int width, int height, int depth, int[][] rgb, Map<String, String> text, byte[] iccProfile, boolean linear)
+    private DeepImage(int width, int height, int depth, int[][] rgb, Map<String, String> text, byte[] iccProfile, boolean linear, int version)
     {
+        this.version = version;
         this.width = width;
         this.height = height;
         this.depth = depth;
@@ -141,7 +156,7 @@ public class DeepImage
             for (int[] channel : rgb)
                 for (int i = 0; i < channel.length; i++)
                     channel[i] >>= unused;
-        return new DeepImage(w, h, 16 - unused, rgb, text, icc, linear);
+        return new DeepImage(w, h, 16 - unused, rgb, text, icc, linear, PREFIX_VERSION);
     }
 
     private static byte[] inflate(byte[] data, int offset, int length) throws IOException
@@ -277,6 +292,21 @@ public class DeepImage
     // --------------------------------------------------------- the prefix
 
     /**
+     * The shift the coding's contexts see the values and deltas with (prefix
+     * version 2): the bits above CONTEXT_BITS that are left after the Color
+     * Resolution drops colour_shift, 0 if none (or for a version 1 file).
+     *
+     * @param colour_shift the bits the Color Resolution drops
+     * @return the shift, 0 to depth - CONTEXT_BITS
+     */
+    public int contextShift(int colour_shift)
+    {
+        if (version < 2)
+            return 0;
+        return Math.max(0, depth - colour_shift - CONTEXT_BITS);
+    }
+
+    /**
      * Writes the prefix that goes ahead of the usual coded format: PREFIX_ID,
      * PREFIX_VERSION, the depth, then the PNG's description (gamma, text
      * entries, ICC profile).
@@ -314,8 +344,8 @@ public class DeepImage
     public static DeepImage readPrefix(DataInputStream in, int width, int height, String name) throws IOException
     {
         int version = in.readUnsignedByte();
-        if (version != PREFIX_VERSION)
-            throw new IOException(name + " has deep-image prefix version " + version + "; this reader reads version " + PREFIX_VERSION + " only.");
+        if (version < 1 || version > PREFIX_VERSION)
+            throw new IOException(name + " has deep-image prefix version " + version + "; this reader reads versions 1 to " + PREFIX_VERSION + ".");
         int depth = in.readUnsignedByte();
         if (depth < 9 || depth > 16)
             throw new IOException(name + ": a depth of " + depth + " bits.");
@@ -331,7 +361,7 @@ public class DeepImage
             icc = new byte[length];
             in.readFully(icc);
         }
-        return new DeepImage(width, height, depth, null, text, icc, linear);
+        return new DeepImage(width, height, depth, null, text, icc, linear, version);
     }
 
     // --------------------------------------------------------- the output

@@ -85,10 +85,23 @@ DeltaEncoder3's generic_writer.py and generic_reader.py and NativeEncoder's
 NativeWriter and NativeReader write and read the same deep files, smoothing
 included, byte for byte.
 
+A deep image's contexts see its values at about 10 bits: the context aware
+coding's models and the Context tables' contexts are worked out from the
+deltas, values and predictions shifted right by depth - Color Resolution - 10
+bits (DeepImage.contextShift; 4 for a lossless 14-bit image), so their
+buckets, which were set for 8-bit sizes, aren't all at the top. On the 14-bit
+A7 IV crops the context aware files are 1.1% to 4.6% smaller, the Context
+tables' 0.6% to 3% (the neighbour Huffman coding, measured either way,
+doesn't gain, so it's unchanged). The prefix is version 2 for these files;
+files with a version 1 prefix (coded before) are still read, unshifted.
+8-bit images' files don't change.
+
 GenericWriter2 and GenericReader2 are GenericWriter's coding (the
 least-squares deltas, context aware) with LS_Writer2's switches, on their own:
-no Delta or Entropy menu, and a format of their own (Generic 2, 'G' 1). Java
-only so far: GenericWriter's files stay NativeWriter's and generic_writer.py's.
+no Delta or Entropy menu, and a format of their own (Generic 2, 'G' 2).
+DeltaEncoder3's generic_writer2.py and generic_reader2.py and NativeEncoder's
+NativeWriter2 and NativeReader2 (each band coded and decoded in C) write and
+read the same files, byte for byte.
 Its **Quantization** menu has Pixel Resolution, Pixel Error, Color
 Resolution, a **Chroma** submenu (Chroma Resolution, Chroma Color Resolution,
 Chroma Error), Smoothing and Error Correction. The new ones:
@@ -110,16 +123,30 @@ Chroma Color Resolution and Chroma Error are greyed out while the Chroma
 Resolution is 0 (and for deep images), keeping their values for when it comes
 back. A slider codes when it's let go (arrow keys at each step), so dragging
 stays smooth on big images, and the window's title shows the file's size and
-compression rate after each change. **View > Decoded / Original / Error (x8)**
-choose what's shown (the error is each colour's, times 8, black where there's
-none), and Ctrl+T switches between the decoded image and the original, to
-compare them in place. It starts at Chroma 10, Pixel Error 2, Chroma Error 8; with everything at 0 it's
+compression rate after each change. **View > Decoded / Original / Error**
+choose what's shown, and Ctrl+T switches between the decoded image and the
+original, to compare them in place. The error is each colour's, drawn around
+mid grey (brighter where the decoded value is too high, darker where too low),
+scaled so the largest 1% of errors reach full brightness; the title gives the
+scale. It starts at Chroma 10, Pixel Error 2, Chroma Error 8; with everything at 0 it's
 lossless. Apply does the coding (the preview is the image GenericReader2 will
 decode, and Apply prints the file's size), and Save writes it; Decode Check
 decodes it back. Co and Cg's fits use Y as rebuilt, made their size, and the
 fits' windows grow with the errors (Y's radius 10 up to Pixel Error 2, then
 3 Pixel Error + 2; Co and Cg's 28 + Chroma Error). Bands and deep images work as in GenericWriter (a
-deep image gets Pixel Error, not Chroma).
+deep image gets Pixel Error, not Chroma). A deep image's Pixel Error is in its
+own values' levels: the slider goes to 16 8-bit levels' worth (16 << (depth -
+8)) and starts at 2's worth, and its contexts are shifted as GenericWriter's
+are.
+
+Format version 2 stores Pixel Error and Chroma Error as unsigned shorts (a
+deep image's go past 255), and codes B-G and R-G less each band's smallest
+difference (an int ahead of each), so they start at 0: plus the largest
+value, as version 1 did, the fit's constant term was large, and the fit's
+ridge penalty on it made a 14-bit image's files 5-10% bigger (8-bit ones
+0.07%). With both, a 14-bit image at Pixel Error 128 is 35% smaller than
+before, and lossless ones are smaller than GenericWriter's. GenericReader2
+still reads version 1.
 
 The first channel of each part (G, or Y, or Co), which has no channel before
 it for the coding's cross model, mixes in a model of the errors' signs and

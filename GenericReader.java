@@ -278,6 +278,20 @@ public class GenericReader
 	}
 
 	/**
+	 * The contexts' shift the file was coded with: a deep image's
+	 * (DeepImage.contextShift: 0 for a prefix of version 1), 0 for an 8-bit
+	 * image.
+	 *
+	 * @return the shift
+	 */
+	int contextShift()
+	{
+		if(deep == null)
+			return 0;
+		return deep.contextShift(pixel_shift);
+	}
+
+	/**
 	 * Reads the file and decodes it, in stages (decode).
 	 *
 	 * @param filename the file
@@ -409,6 +423,7 @@ public class GenericReader
 				{
 					init[b][i] = in.readInt();
 					DeltaMapper.MixedDeltas md = DeltaMapper.readArrivingMixedDeltas(in);
+					md.shift = contextShift();
 					arriving.add(md.arriving);
 					coded[b][i].complete(md);
 					byte[] buf = md.arriving.bytes;
@@ -640,7 +655,7 @@ public class GenericReader
 			for(int i = 0; i < 3; i++)
 			{
 				init[b][i] = bi.readInt();
-				coded[b][i] = GenericWriter.readChannel(entropy_type, bi, neighbour_version);
+				coded[b][i] = GenericWriter.withShift(GenericWriter.readChannel(entropy_type, bi, neighbour_version), contextShift());
 			}
 			if(bi.available() != 0) throw new IOException(name + ": band " + b + " is not the length its header says.");
 		}

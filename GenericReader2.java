@@ -2,7 +2,7 @@ import java.awt.image.*;
 import java.io.*;
 import javax.swing.*;
 
-// GenericReader2 version 1.0 (reads the Generic 2 format, version 1)
+// GenericReader2 version 1.1 (reads the Generic 2 format, versions 1 and 2)
 //
 // Reads GenericWriter2's files: the parts' bands are read, then each part's
 // bands decoded at the same time (GenericWriter2.decodePart: the least-squares
@@ -46,6 +46,12 @@ public class GenericReader2
 	 * The parts' fit radii (Y, or G, B-G and R-G; then Co and Cg).
 	 */
 	int[] radius = new int[2];
+	/**
+	 * The file's version: 2, Pixel Error and Chroma Error are unsigned shorts,
+	 * and B - G and R - G are coded less each band's smallest (an offset ahead
+	 * of each); 1, bytes, and B - G and R - G coded plus the largest value.
+	 */
+	int version;
 	/**
 	 * The number of bands.
 	 */
@@ -202,18 +208,26 @@ public class GenericReader2
 		}
 		if(id != GenericWriter2.FORMAT_ID)
 			throw new IOException(filename + " is not a file GenericWriter2 writes.");
-		int version = in.readUnsignedByte();
-		if(version != GenericWriter2.FORMAT_VERSION)
-			throw new IOException(filename + " is Generic 2 format version " + version + "; this reader reads version "
-			                      + GenericWriter2.FORMAT_VERSION + " only.");
+		version = in.readUnsignedByte();
+		if(version < 1 || version > GenericWriter2.FORMAT_VERSION)
+			throw new IOException(filename + " is Generic 2 format version " + version + "; this reader reads versions 1 to "
+			                      + GenericWriter2.FORMAT_VERSION + ".");
 		xdim         = in.readUnsignedShort();
 		ydim         = in.readUnsignedShort();
 		pixel_shift  = in.readByte();
 		pixel_quant  = in.readByte();
 		chroma       = in.readByte();
 		chroma_shift = in.readByte();
-		near         = in.readByte();
-		chroma_near  = in.readByte();
+		if(version >= 2)
+		{
+			near        = in.readUnsignedShort();
+			chroma_near = in.readUnsignedShort();
+		}
+		else
+		{
+			near        = in.readByte();
+			chroma_near = in.readByte();
+		}
 		int parts = 1;
 		if(chroma > 0)
 			parts = 2;
@@ -240,9 +254,10 @@ public class GenericReader2
 		int   xd  = xdim;
 		int   yd  = ydim;
 		int   nb  = bands;
+		int   ver = version;
 		int[] len = length;
 		readHeader(in, name);
-		if(xdim != xd || ydim != yd || bands != nb || !java.util.Arrays.equals(length, len))
+		if(xdim != xd || ydim != yd || bands != nb || version != ver || !java.util.Arrays.equals(length, len))
 			throw new IOException(name + " changed while it was read.");
 	}
 
@@ -296,10 +311,10 @@ public class GenericReader2
 			int[]    chroma_size   = DeltaMapper.getQuantizedSize(w, h, chroma);
 			int      chroma_width  = chroma_size[0];
 			int      chroma_height = chroma_size[1];
-			int[][]  luma    = GenericWriter2.decodePart(first, 1, null, new int[] {255 >> pixel_shift}, w, h, near, radius[0]);
+			int[][]  luma    = GenericWriter2.decodePart(first, 1, null, new int[] {255 >> pixel_shift}, w, h, near, radius[0], false, 0);
 			int[]    y_small = ResizeMapper.resize2(luma[0], w, chroma_width, chroma_height);
 			int[][]  colour  = GenericWriter2.decodePart(second, 2, y_small, new int[] {510 >> chroma_shift, 510 >> chroma_shift},
-			                                             chroma_width, chroma_height, chroma_near, radius[1]);
+			                                             chroma_width, chroma_height, chroma_near, radius[1], false, 0);
 			int[]   y   = full(luma[0], w, pixel_shift);
 			int[]   co  = full(colour[0], chroma_width, chroma_shift);
 			int[]   cg  = full(colour[1], chroma_width, chroma_shift);
@@ -312,7 +327,10 @@ public class GenericReader2
 		if(deep != null)
 			depth = deep.depth;
 		int     max    = ((1 << depth) - 1) >> pixel_shift;
-		int[][] coded  = GenericWriter2.decodePart(first, 3, null, new int[] {max, 2 * max, 2 * max}, w, h, near, radius[0]);
+		int shift = 0;
+		if(deep != null)
+			shift = deep.contextShift(pixel_shift);
+		int[][] coded  = GenericWriter2.decodePart(first, 3, null, new int[] {max, 2 * max, 2 * max}, w, h, near, radius[0], version >= 2, shift);
 		int[][] colour = GenericWriter2.colours(coded, max);
 		ViewerSupport.parallel(3, c -> colour[c] = full(colour[c], w, pixel_shift));
 		if(deep != null)

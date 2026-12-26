@@ -719,7 +719,7 @@ public class GenericWriter
 					ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 					long start = System.nanoTime();
 					if(deep != null) deep.writePrefix(new DataOutputStream(bytes));   // ahead of the usual format
-					check[pass] = encode(new DataOutputStream(bytes), value_list, channel_min, delta_xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, bandsUsed(), delta_type, entropy_type, decode_check);
+					check[pass] = encode(new DataOutputStream(bytes), value_list, channel_min, delta_xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, bandsUsed(), delta_type, entropy_type, decode_check, contextShift());
 					took[pass] = System.nanoTime() - start - check[pass];
 					got[pass] = bytes.toByteArray();
 				}
@@ -809,6 +809,35 @@ public class GenericWriter
 	static long encode(DataOutputStream out, int[][] value, int[] min, int xdim, int image_xdim, int image_ydim, int pixel_shift, int pixel_quant, int n,
 	                   int delta_type, int entropy_type, boolean check) throws IOException
 	{
+		return encode(out, value, min, xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, n, delta_type, entropy_type, check, 0);
+	}
+
+	/**
+	 * As {@link #encode(DataOutputStream, int[][], int[], int, int, int, int, int, int, int, int, boolean)},
+	 * with the contexts' shift: a deep image's (DeepImage.contextShift, the
+	 * file's prefix version 2), 0 for an 8-bit image. The context aware
+	 * coding and Context tables see the deltas and values shifted right by it
+	 * (neighbour Huffman sees them as they are).
+	 *
+	 * @param out          the stream
+	 * @param value        the channels as quantized, in coding order (difference channels less their minimum)
+	 * @param min          each channel's minimum, in coding order
+	 * @param xdim         their width
+	 * @param image_xdim   the image's width
+	 * @param image_ydim   the image's height
+	 * @param pixel_shift  the Color Resolution
+	 * @param pixel_quant  the Pixel Resolution
+	 * @param n            the number of bands
+	 * @param delta_type   DELTA_LS or DELTA_AVERAGE
+	 * @param entropy_type ENTROPY_MIXED, ENTROPY_TABLES, ENTROPY_HUFFMAN or ENTROPY_NEIGHBOUR
+	 * @param check        whether to check the coding by decoding it back (the Decode Check menu item)
+	 * @param shift        the contexts' shift (0: none)
+	 * @return the time the decode check took, in nanoseconds (0 without it)
+	 * @throws IOException if the stream fails
+	 */
+	static long encode(DataOutputStream out, int[][] value, int[] min, int xdim, int image_xdim, int image_ydim, int pixel_shift, int pixel_quant, int n,
+	                   int delta_type, int entropy_type, boolean check, int shift) throws IOException
+	{
 		boolean alone = entropy_type != ENTROPY_MIXED;   // each channel coded on its own
 		long check_time = 0, start = System.nanoTime();
 		long[] fit_done = new long[3], code_done = new long[3];   // when each channel's deltas, and its last band's coding, were done
@@ -871,13 +900,13 @@ public class GenericWriter
 					int fb = b;
 					jobs.add(coder.submit(() ->
 					{
-						if(alone) coded[fb][fi] = codeChannel(entropy_type, d[fb][fi], value[fi], SimpleWriter.bandStart(fb, n, rows) * xdim, xdim);
+						if(alone) coded[fb][fi] = codeChannel(entropy_type, d[fb][fi], value[fi], SimpleWriter.bandStart(fb, n, rows) * xdim, xdim, shift);
 						else
 						{
 							int     y0 = SimpleWriter.bandStart(fb, n, rows), y1 = SimpleWriter.bandStart(fb + 1, n, rows);
 							int[]   ch = (n == 1) ? value[fi] : Arrays.copyOfRange(value[fi], y0 * xdim, y1 * xdim);
 							int[][] previous = Arrays.copyOf(d[fb], fi);
-							coded[fb][fi] = DeltaMapper.packMixedDeltas(d[fb][fi], ch, previous, xdim, true);
+							coded[fb][fi] = DeltaMapper.packMixedDeltas(d[fb][fi], ch, previous, xdim, true, shift);
 						}
 						long now = System.nanoTime();
 						synchronized(code_done) { code_done[fi] = Math.max(code_done[fi], now); }
@@ -900,7 +929,7 @@ public class GenericWriter
 						boolean same;
 						if(alone)
 						{
-							Object coding = readChannel(entropy_type, new DataInputStream(new ByteArrayInputStream(coded[fb][fi])));
+							Object coding = withShift(readChannel(entropy_type, new DataInputStream(new ByteArrayInputStream(coded[fb][fi]))), shift);
 							int offset = SimpleWriter.bandStart(fb, n, rows) * xdim;
 							int[] back = (entropy_type == ENTROPY_NEIGHBOUR) ? NeighbourMapper.neighbourDecodeKnown((NeighbourMapper.NeighbourChannel) coding, value[fi], offset, dd, xdim)
 							           : (entropy_type == ENTROPY_TABLES)    ? ContextTables.decodeKnown((ContextTables.TablesChannel) coding, value[fi], offset, dd, xdim)
@@ -916,7 +945,7 @@ public class GenericWriter
 							int[] ch = (n == 1) ? value[fi] : Arrays.copyOfRange(value[fi], y0 * xdim, y1 * xdim);
 							int[] p = new int[ch.length];
 							for(int k = 0; k < p.length; k++) p[k] = ch[k] - dd[k];
-							int[] back = DeltaMapper.unpackMixedDeltas(coded[fb][fi], ch, previous, xdim, p);
+							int[] back = DeltaMapper.unpackMixedDeltas(coded[fb][fi], ch, previous, xdim, p, shift);
 							same = Arrays.equals(back, dd);
 						}
 						if(!same)
@@ -973,13 +1002,50 @@ public class GenericWriter
 	 */
 	static byte[] codeChannel(int entropy_type, int[] delta, int[] value, int offset, int xdim) throws IOException
 	{
+		return codeChannel(entropy_type, delta, value, offset, xdim, 0);
+	}
+
+	/**
+	 * As {@link #codeChannel(int, int[], int[], int, int)}, with the
+	 * contexts' shift (a deep image's, DeepImage.contextShift), for Context
+	 * tables (neighbour Huffman's contexts aren't shifted: on A7 IV files it
+	 * was no smaller with them shifted; Huffman has none).
+	 *
+	 * @param entropy_type the coding (not ENTROPY_MIXED)
+	 * @param delta        the deltas
+	 * @param value        the channel's values, as the decoder rebuilds them
+	 * @param offset       where the deltas' first value is in value
+	 * @param xdim         their width
+	 * @param shift        the contexts' shift (0: none)
+	 * @return the coded bytes
+	 * @throws IOException never in practice (a byte stream)
+	 */
+	static byte[] codeChannel(int entropy_type, int[] delta, int[] value, int offset, int xdim, int shift) throws IOException
+	{
 		switch(entropy_type)
 		{
-			case ENTROPY_TABLES:          return ContextTables.code(delta, value, offset, xdim);
+			case ENTROPY_TABLES:          return ContextTables.code(delta, value, offset, xdim, shift);
 			case ENTROPY_HUFFMAN:         return HuffmanWriter.huffmanCode(delta);
 			case ENTROPY_NEIGHBOUR:       return NeighbourMapper.neighbourCode(delta, value, offset, xdim);
 			default: throw new IllegalArgumentException("not a coding of a channel on its own: " + entropy_type);
 		}
+	}
+
+	/**
+	 * A channel's coding (readChannel's) given the contexts' shift it was
+	 * coded with, for its decoders: Context tables' (neighbour Huffman's
+	 * contexts aren't shifted: it was no smaller with them shifted, and Huffman
+	 * has none).
+	 *
+	 * @param coding readChannel's result
+	 * @param shift  the contexts' shift (a deep image's, DeepImage.contextShift)
+	 * @return coding
+	 */
+	static Object withShift(Object coding, int shift)
+	{
+		if(coding instanceof ContextTables.TablesChannel)
+			((ContextTables.TablesChannel) coding).shift = shift;
+		return coding;
 	}
 
 	/**
@@ -1036,6 +1102,19 @@ public class GenericWriter
 			case ENTROPY_NEIGHBOUR:       return NeighbourMapper.neighbourDecode((NeighbourMapper.NeighbourChannel) coding, xdim, ydim);
 			default: throw new IllegalArgumentException("not a coding of a channel on its own: " + entropy_type);
 		}
+	}
+
+	/**
+	 * The contexts' shift Save codes with: a deep image's (DeepImage.contextShift,
+	 * at the Color Resolution), 0 for an 8-bit image.
+	 *
+	 * @return the shift
+	 */
+	int contextShift()
+	{
+		if(deep == null)
+			return 0;
+		return deep.contextShift(pixel_shift);
 	}
 
 	// ---- Huffman coding -----------------------------------------------------

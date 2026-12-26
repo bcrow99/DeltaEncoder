@@ -6,14 +6,15 @@ import java.util.*;
 import java.util.concurrent.*;
 import javax.swing.*;
 
-// GenericWriter2 version 1.0 (writes the Generic 2 format, version 1)
+// GenericWriter2 version 1.1 (writes the Generic 2 format, version 2)
 //
 // GenericWriter's coding with LS_Writer2's switches, on its own: the
 // least-squares fit from the rows above (DeltaMapper.RowFit) and the context
 // aware coding with the second opinions (DeltaMapper.MixedModels), as
-// GenericWriter's LS deltas, context aware; no other deltas or codings. Java
-// only (GenericWriter's files are NativeWriter's and generic_writer.py's,
-// byte for byte; these aren't).
+// GenericWriter's LS deltas, context aware; no other deltas or codings.
+// GenericWriter's files are NativeWriter's and generic_writer.py's, byte for
+// byte; these are NativeWriter2's (NativeEncoder: the bands coded and decoded
+// in C) and generic_writer2.py's.
 //
 // Quantization:
 //   Pixel Resolution: the image made smaller (ResizeMapper.resize2, centred).
@@ -44,17 +45,19 @@ import javax.swing.*;
 // Window: a slider being dragged codes when it's let go (arrow keys at each
 // step; Error Correction just redraws, live), and Reset codes once. The title
 // shows the file's size and compression rate after each Apply. View >
-// Decoded, Original and Error (each colour's error times ERROR_SCALE, black
-// where there's none) choose what's shown; Ctrl+T switches between decoded
-// and original.
+// Decoded, Original and Error (each colour's error around mid grey, scaled so
+// the top 1% reach full brightness) choose what's shown; Ctrl+T switches
+// between decoded and original.
 //
 // Bands: up to MAX_BANDS bands of rows, each coded as an image of its own,
 // coded and decoded at the same time.
 //
 // Deep images: a 16-bit PNG whose values have more than 8 bits (such as
 // ArwDemosaic's camera colours) is coded at its own precision (DeepImage),
-// as GenericWriter codes it; Pixel Error is in its values' units, and there is no
-// Chroma Resolution. The file starts with DeepImage's prefix.
+// as GenericWriter codes it; Pixel Error is in its values' units (the slider
+// goes as far, in 8-bit levels, as an 8-bit image's), there is no Chroma
+// Resolution, and the contexts see the values shifted to about 10 bits
+// (DeepImage.contextShift). The file starts with DeepImage's prefix.
 //
 // Files are read by GenericReader2. See writeFile for the layout.
 /**
@@ -69,9 +72,13 @@ public class GenericWriter2
 	 */
 	static final char FORMAT_ID      = 'G';
 	/**
-	 * The Generic 2 format's version.
+	 * The Generic 2 format's version: 2, Pixel Error and Chroma Error are
+	 * unsigned shorts (a deep image's go to 1024 and more), and B - G and R -
+	 * G are coded less each band's smallest (codeBand); 1 (still read),
+	 * bytes, and B - G and R - G coded plus the largest value. A deep image's file with prefix version 2 (DeepImage) is coded
+	 * with its contexts shifted (DeepImage.contextShift).
 	 */
-	static final int  FORMAT_VERSION = 1;
+	static final int  FORMAT_VERSION = 2;
 	/**
 	 * The least-squares window radius with no Near (lumaRadius makes it
 	 * bigger with Near).
@@ -92,10 +99,12 @@ public class GenericWriter2
 	 */
 	static final int  SHOW_DECODED = 0, SHOW_ORIGINAL = 1, SHOW_ERROR = 2;
 	/**
-	 * The Error view's scale: each colour's error (decoded less original, as
-	 * shown) times ERROR_SCALE, so Pixel Error 2 shows as 16 of 255.
+	 * The Error view's largest scale: each colour's error (decoded less
+	 * original, as shown) is drawn around mid grey, 128 plus the error times
+	 * a scale chosen so the top 1% of errors reach full brightness, at most
+	 * MAX_ERROR_SCALE.
 	 */
-	static final int  ERROR_SCALE = 8;
+	static final int  MAX_ERROR_SCALE = 64;
 	/**
 	 * The most bands Save offers (the file holds the number in a byte: at
 	 * most 255).
@@ -143,6 +152,10 @@ public class GenericWriter2
 	 * The last Apply's file size and compression rate, for the title.
 	 */
 	String        coded_status;
+	/**
+	 * The Error view's scale as last drawn (0: no error at all).
+	 */
+	int           error_scale;
 	/**
 	 * The image's file.
 	 */
@@ -418,7 +431,16 @@ public class GenericWriter2
 		// image as decoded; a slider being dragged codes when it's let go
 		// (settled), arrow keys at each step.
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Resolution", 0, 10, pixel_quant, v -> { pixel_quant = v; if(settled(pquant_slider)) apply(); }, ss)); pquant_slider = ss[0];
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Error", 0, MAX_NEAR, near, v -> { near = v; if(settled(near_slider)) apply(); }, ss));
+		// (A deep image's Pixel Error is in its own values' levels: the slider
+		// goes as far, in 8-bit levels, as an 8-bit image's, and starts at 2
+		// 8-bit levels' worth.)
+		int near_top = MAX_NEAR;
+		if(deep != null)
+		{
+			near_top = MAX_NEAR << (depth - 8);
+			near     = 2 << (depth - 8);
+		}
+		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Error", 0, near_top, near, v -> { near = v; if(settled(near_slider)) apply(); }, ss));
 		near_slider = ss[0];
 		if(pixel_shift > depth - 1) pixel_shift = depth - 1;
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Color Resolution", 0, depth - 1, pixel_shift, v -> { pixel_shift = v; if(settled(pshift_slider)) apply(); }, ss)); pshift_slider = ss[0];
@@ -504,14 +526,14 @@ public class GenericWriter2
 
 		// View menu: the zooms, then what's shown: the image as decoded (with
 		// the Error Correction), the original, or the error (each colour's,
-		// times ERROR_SCALE). Ctrl+T switches between decoded and original, to
-		// compare them in place.
+		// around mid grey, scaled to show: redraw). Ctrl+T switches between
+		// decoded and original, to compare them in place.
 		JMenu view_menu = view.makeViewMenu();
 		view_menu.addSeparator();
 		ButtonGroup          show_group    = new ButtonGroup();
 		JRadioButtonMenuItem decoded_item  = new JRadioButtonMenuItem("Decoded", true);
 		JRadioButtonMenuItem original_item = new JRadioButtonMenuItem("Original");
-		JRadioButtonMenuItem error_item    = new JRadioButtonMenuItem("Error (x" + ERROR_SCALE + ")");
+		JRadioButtonMenuItem error_item    = new JRadioButtonMenuItem("Error");
 		decoded_item.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_D, InputEvent.CTRL_DOWN_MASK));
 		original_item.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_G, InputEvent.CTRL_DOWN_MASK));
 		error_item.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_E, InputEvent.CTRL_DOWN_MASK));
@@ -546,6 +568,19 @@ public class GenericWriter2
 		view.setImage(original_image);
 		view.show();
 		SwingUtilities.invokeLater(this::apply);
+	}
+
+	/**
+	 * The contexts' shift Apply codes with: a deep image's (DeepImage.contextShift,
+	 * at the Color Resolution), 0 for an 8-bit image.
+	 *
+	 * @return the shift
+	 */
+	int contextShift()
+	{
+		if(deep == null)
+			return 0;
+		return deep.contextShift(pixel_shift);
 	}
 
 	// ---- Chroma controls ----------------------------------------------------
@@ -717,7 +752,7 @@ public class GenericWriter2
 			int     max = ((1 << depth) - 1) >> pixel_shift;
 			int[][] v   = {q[1], q[0], q[2]};
 			int[]   top = {max, 2 * max, 2 * max};
-			Part part = codePart(v, null, top, w, h, near, lumaRadius(near, max), n, true);
+			Part part = codePart(v, null, top, w, h, near, lumaRadius(near, max), n, true, contextShift());
 			parts    = new Part[] {part};
 			coded_chroma   = 0;
 			bgr = colours(part.rebuilt, max);
@@ -758,10 +793,10 @@ public class GenericWriter2
 			cq[1] = DeltaMapper.quantizeChannel(ResizeMapper.resize2(cg, image_xdim, chroma_width, chroma_height), chroma_shift, 510);
 			// Y first: Co and Cg's fits use it as rebuilt, made their size.
 			Part[] part = new Part[2];
-			part[0] = codePart(new int[][] {yq}, null, new int[] {255 >> pixel_shift}, w, h, near, lumaRadius(near, 255 >> pixel_shift), n, false);
+			part[0] = codePart(new int[][] {yq}, null, new int[] {255 >> pixel_shift}, w, h, near, lumaRadius(near, 255 >> pixel_shift), n, false, 0);
 			int[] y_small = ResizeMapper.resize2(part[0].rebuilt[0], w, chroma_width, chroma_height);
 			part[1] = codePart(cq, y_small, new int[] {510 >> chroma_shift, 510 >> chroma_shift}, chroma_width, chroma_height, chroma_near,
-			                   chromaRadius(chroma_near, 510 >> chroma_shift), n, false);
+			                   chromaRadius(chroma_near, 510 >> chroma_shift), n, false, 0);
 			parts  = part;
 			coded_chroma = chroma;
 			int[] yy = rebuiltFull(part[0].rebuilt[0], w, pixel_shift);
@@ -819,8 +854,10 @@ public class GenericWriter2
 			text = coded_status;
 		if(showing == SHOW_ORIGINAL)
 			text = text + "  |  showing the original";
+		else if(showing == SHOW_ERROR && error_scale == 0)
+			text = text + "  |  showing the error: none";
 		else if(showing == SHOW_ERROR)
-			text = text + "  |  showing the error x" + ERROR_SCALE;
+			text = text + "  |  showing the error x" + error_scale + ", grey = none";
 		if(bandsUsed() > 1)
 			text = text + "  |  " + bandText();
 		return text;
@@ -841,7 +878,10 @@ public class GenericWriter2
 	 * Draws what the View menu chose from the last Apply's image, without
 	 * coding again: the decoded image with the Error Correction, the
 	 * original, or the error (each colour's, decoded less original as shown,
-	 * its size times ERROR_SCALE: black where there's none); and the title.
+	 * drawn as 128 plus the error times a scale: mid grey where there's none,
+	 * brighter where the decoded value is too high, darker where too low; the
+	 * scale makes the top 1% of errors full brightness, from 1 to
+	 * MAX_ERROR_SCALE); and the title.
 	 */
 	void redraw()
 	{
@@ -853,22 +893,7 @@ public class GenericWriter2
 		{
 			int[] decoded = previewPixels(rebuilt);
 			if(showing == SHOW_ERROR)
-			{
-				int[] error = new int[decoded.length];
-				for(int i = 0; i < decoded.length; i++)
-				{
-					int pixel = 0;
-					for(int shift = 0; shift <= 16; shift += 8)
-					{
-						int a = (decoded[i] >> shift) & 0xff;
-						int b = (original_pixels[i] >> shift) & 0xff;
-						int e = Math.min(255, Math.abs(a - b) * ERROR_SCALE);
-						pixel = pixel | (e << shift);
-					}
-					error[i] = pixel;
-				}
-				decoded = error;
-			}
+				decoded = errorPixels(decoded);
 			ViewerSupport.setPixels(working_image, decoded);
 			view.setImage(working_image);
 		}
@@ -891,6 +916,66 @@ public class GenericWriter2
 		if(shift != 0)
 			v = DeltaMapper.shift(v, shift);
 		return v;
+	}
+
+	/**
+	 * The Error view's pixels (see redraw), and its scale in error_scale.
+	 *
+	 * @param decoded the decoded image's pixels, as shown
+	 * @return the error's pixels
+	 */
+	private int[] errorPixels(int[] decoded)
+	{
+		// How many of the colours' errors have each size: the scale puts the
+		// top 1% at full brightness.
+		long[] count = new long[256];
+		for(int i = 0; i < decoded.length; i++)
+		{
+			for(int shift = 0; shift <= 16; shift += 8)
+			{
+				int a = (decoded[i] >> shift) & 0xff;
+				int b = (original_pixels[i] >> shift) & 0xff;
+				count[Math.abs(a - b)]++;
+			}
+		}
+		long    all     = 3L * decoded.length;
+		long    so_far  = 0;
+		int     top     = 0;
+		boolean found   = false;
+		int     largest = 0;
+		for(int size = 0; size < 256; size++)
+		{
+			if(count[size] > 0)
+				largest = size;
+			so_far += count[size];
+			if(!found && so_far >= all * 99 / 100)
+			{
+				top   = size;
+				found = true;
+			}
+		}
+		if(top == 0)
+			top = largest;
+		if(largest == 0)
+			error_scale = 0;
+		else
+			error_scale = Math.max(1, Math.min(MAX_ERROR_SCALE, 127 / top));
+
+		int[] error = new int[decoded.length];
+		for(int i = 0; i < decoded.length; i++)
+		{
+			int pixel = 0;
+			for(int shift = 0; shift <= 16; shift += 8)
+			{
+				int a = (decoded[i] >> shift) & 0xff;
+				int b = (original_pixels[i] >> shift) & 0xff;
+				int e = 128 + (a - b) * error_scale;
+				e     = Math.max(0, Math.min(255, e));
+				pixel = pixel | (e << shift);
+			}
+			error[i] = pixel;
+		}
+		return error;
 	}
 
 	/**
@@ -1004,7 +1089,7 @@ public class GenericWriter2
 				int[]    given = null;
 				if(i == 1)
 					given = ResizeMapper.resize2(parts[0].rebuilt[0], parts[0].xdim, p.xdim, p.ydim);
-				int[][] back = decodePart(p.band, p.rebuilt.length, given, p.top, p.xdim, p.ydim, p.near, p.radius);
+				int[][] back = decodePart(p.band, p.rebuilt.length, given, p.top, p.xdim, p.ydim, p.near, p.radius, p.differences, p.shift);
 				for(int c = 0; c < back.length; c++)
 					if(!Arrays.equals(back[c], p.rebuilt[c]))
 						same = false;
@@ -1073,6 +1158,14 @@ public class GenericWriter2
 		 * The fit's window radius.
 		 */
 		int       radius;
+		/**
+		 * The contexts' shift (a deep image's, DeepImage.contextShift; 0 otherwise).
+		 */
+		int       shift;
+		/**
+		 * Whether the channels after the first are coded as their differences from it.
+		 */
+		boolean   differences;
 		/**
 		 * Each channel's largest value: the rebuilt values are kept to 0 to top.
 		 */
@@ -1179,14 +1272,18 @@ public class GenericWriter2
 
 	/**
 	 * Codes one band (an image of its own: the fit and the contexts start at
-	 * its top) with Near. Per channel: int init (its first value), then the
-	 * multiples as packMixedDeltas lays them out (int min, the rank table, int
-	 * coded length, coded bytes). A channel's fit uses the one before it, as
+	 * its top) with Near. Per channel: with differences, after the first,
+	 * int offset; int init (its first value), then the multiples as
+	 * packMixedDeltas lays them out (int min, the rank table, int coded
+	 * length, coded bytes). A channel's fit uses the one before it, as
 	 * rebuilt; its contexts the rebuilt errors of all the ones before it.
 	 * With differences, the channels after the first are coded as their
-	 * differences from the first as rebuilt, plus top[0] (so 0 to top[c], twice
-	 * top[0]): G, then B - G and R - G, each colour then within near of
-	 * itself (colours turns them back). With a reference (given), every
+	 * differences from the first as rebuilt, less the band's smallest such
+	 * difference, the offset (so 0 up: the fit's constant term stays small;
+	 * with them plus top[0], a 14-bit image's were 5-10% bigger), at most
+	 * top[c], twice top[0]: G, then B - G and R - G, each colour then within
+	 * near of itself; they're returned in rebuilt plus top[0] (colours turns
+	 * them back). With a reference (given), every
 	 * channel's fit uses it instead of the channel before (Co and Cg: Y as
 	 * rebuilt, made their size).
 	 *
@@ -1198,11 +1295,13 @@ public class GenericWriter2
 	 * @param near        the largest error kept
 	 * @param radius      the fit's window radius
 	 * @param differences whether the channels after the first are coded as their differences from it
+	 * @param shift       the contexts' shift (a deep image's: DeepImage.contextShift; 0 otherwise)
 	 * @param rebuilt     gets the channels as rebuilt (as coded)
 	 * @return the coded band
 	 * @throws IOException never in practice (a byte stream)
 	 */
-	static byte[] codeBand(int[][] value, int[] given, int[] top, int xdim, int ydim, int near, int radius, boolean differences, int[][] rebuilt) throws IOException
+	static byte[] codeBand(int[][] value, int[] given, int[] top, int xdim, int ydim, int near, int radius, boolean differences, int shift,
+	                       int[][] rebuilt) throws IOException
 	{
 		int     count    = value.length;
 		int     n        = xdim * ydim;
@@ -1210,12 +1309,23 @@ public class GenericWriter2
 		int[][] error    = new int[count][];   // each channel's errors as rebuilt (the contexts')
 		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 		DataOutputStream      out   = new DataOutputStream(bytes);
+		int[]   offset   = new int[count];     // with differences, each channel's smallest difference
 		for(int c = 0; c < count; c++)
 		{
 			int[] v       = Arrays.copyOf(value[c], n);   // rebuilt as the coding goes
 			if(differences && c > 0)
+			{
+				int smallest = Integer.MAX_VALUE;
 				for(int k = 0; k < n; k++)
-					v[k] = value[c][k] - rebuilt[0][k] + top[0];
+				{
+					v[k]     = value[c][k] - rebuilt[0][k];
+					smallest = Math.min(smallest, v[k]);
+				}
+				for(int k = 0; k < n; k++)
+					v[k] = v[k] - smallest;
+				offset[c] = smallest;
+				out.writeInt(smallest);
+			}
 			int[] ref     = null;
 			int[] symbol  = new int[n];
 			int[] predict = new int[n];
@@ -1259,7 +1369,7 @@ public class GenericWriter2
 			int[]   min      = new int[1];
 			int[]   rank     = DeltaMapper.rankTable(symbol, min);
 			int[][] previous = Arrays.copyOf(error, c);
-			DeltaMapper.MixedModels           models = new DeltaMapper.MixedModels(rank.length, previous, xdim, n, true, true);
+			DeltaMapper.MixedModels           models = new DeltaMapper.MixedModels(rank.length, previous, xdim, n, true, true, shift);
 			ArithmeticMapper.RangeEncoder     enc    = new ArithmeticMapper.RangeEncoder(n / 2);
 			for(int k = 0; k < n; k++)
 			{
@@ -1273,32 +1383,43 @@ public class GenericWriter2
 			out.writeInt(coded.length);
 			out.write(coded);
 		}
+		// The differences as the rest of the coding has them: plus top[0].
+		for(int c = 1; c < count && differences; c++)
+			for(int k = 0; k < n; k++)
+				rebuilt[c][k] = rebuilt[c][k] + offset[c] + top[0];
 		return bytes.toByteArray();
 	}
 
 	/**
 	 * Decodes a band codeBand coded.
 	 *
-	 * @param in     the band's bytes
-	 * @param count  the number of channels
-	 * @param given  the reference every channel's fit uses, or null
-	 * @param top    each channel's largest value
-	 * @param xdim   the width
-	 * @param ydim   the band's height
-	 * @param near   the largest error kept
-	 * @param radius the fit's window radius
-	 * @return the band's channels
+	 * @param in          the band's bytes
+	 * @param count       the number of channels
+	 * @param given       the reference every channel's fit uses, or null
+	 * @param top         each channel's largest value
+	 * @param xdim        the width
+	 * @param ydim        the band's height
+	 * @param near        the largest error kept
+	 * @param radius      the fit's window radius
+	 * @param differences whether the channels after the first were coded as their differences from it
+	 * @param shift       the contexts' shift
+	 * @return the band's channels (with differences, those after the first plus top[0], as codeBand gives them)
 	 * @throws IOException if the bytes are short
 	 */
-	static int[][] decodeBand(DataInputStream in, int count, int[] given, int[] top, int xdim, int ydim, int near, int radius) throws IOException
+	static int[][] decodeBand(DataInputStream in, int count, int[] given, int[] top, int xdim, int ydim, int near, int radius, boolean differences,
+	                          int shift) throws IOException
 	{
 		int     n       = xdim * ydim;
 		int[][] rebuilt = new int[count][];
 		int[][] error   = new int[count][];
+		int[]   offset  = new int[count];
 		for(int c = 0; c < count; c++)
 		{
+			if(differences && c > 0)
+				offset[c] = in.readInt();
 			int   init = in.readInt();
 			DeltaMapper.MixedDeltas md = DeltaMapper.readMixedDeltas(in);
+			md.shift = shift;
 			int[] v    = new int[n];
 			int[] e    = new int[n];
 			int[] ref  = null;
@@ -1329,6 +1450,9 @@ public class GenericWriter2
 			rebuilt[c] = v;
 			error[c]   = e;
 		}
+		for(int c = 1; c < count && differences; c++)
+			for(int k = 0; k < n; k++)
+				rebuilt[c][k] = rebuilt[c][k] + offset[c] + top[0];
 		return rebuilt;
 	}
 
@@ -1345,9 +1469,10 @@ public class GenericWriter2
 	 * @param radius      the fit's window radius
 	 * @param n           the number of bands
 	 * @param differences whether the channels after the first are coded as their differences from it (codeBand)
+	 * @param shift       the contexts' shift (a deep image's: DeepImage.contextShift; 0 otherwise)
 	 * @return the coded part, with the channels as rebuilt (as coded)
 	 */
-	static Part codePart(int[][] value, int[] given, int[] top, int xdim, int ydim, int near, int radius, int n, boolean differences)
+	static Part codePart(int[][] value, int[] given, int[] top, int xdim, int ydim, int near, int radius, int n, boolean differences, int shift)
 	{
 		int      count   = value.length;
 		Part part    = new Part();
@@ -1355,6 +1480,8 @@ public class GenericWriter2
 		part.ydim        = ydim;
 		part.near        = near;
 		part.radius      = radius;
+		part.shift       = shift;
+		part.differences = differences;
 		part.top         = top;
 		part.band        = new byte[n][];
 		part.rebuilt     = new int[count][xdim * ydim];
@@ -1371,7 +1498,7 @@ public class GenericWriter2
 				ref = Arrays.copyOfRange(given, y0 * xdim, y1 * xdim);
 			try
 			{
-				part.band[b] = codeBand(band, ref, top, xdim, y1 - y0, near, radius, differences, back);
+				part.band[b] = codeBand(band, ref, top, xdim, y1 - y0, near, radius, differences, shift, back);
 			}
 			catch(IOException e)
 			{
@@ -1386,17 +1513,19 @@ public class GenericWriter2
 	/**
 	 * Decodes a part's bands (decodeBand), the bands at the same time.
 	 *
-	 * @param band   each band's bytes
-	 * @param count  the number of channels
-	 * @param given  the reference every channel's fit uses, or null
-	 * @param top    each channel's largest value
-	 * @param xdim   the width
-	 * @param ydim   the height
-	 * @param near   the largest error kept
-	 * @param radius the fit's window radius
+	 * @param band        each band's bytes
+	 * @param count       the number of channels
+	 * @param given       the reference every channel's fit uses, or null
+	 * @param top         each channel's largest value
+	 * @param xdim        the width
+	 * @param ydim        the height
+	 * @param near        the largest error kept
+	 * @param radius      the fit's window radius
+	 * @param differences whether the channels after the first were coded as their differences from it
+	 * @param shift       the contexts' shift
 	 * @return the channels
 	 */
-	static int[][] decodePart(byte[][] band, int count, int[] given, int[] top, int xdim, int ydim, int near, int radius)
+	static int[][] decodePart(byte[][] band, int count, int[] given, int[] top, int xdim, int ydim, int near, int radius, boolean differences, int shift)
 	{
 		int     n       = band.length;
 		int[][] channel = new int[count][xdim * ydim];
@@ -1410,7 +1539,7 @@ public class GenericWriter2
 				ref = Arrays.copyOfRange(given, y0 * xdim, y1 * xdim);
 			try
 			{
-				v = decodeBand(new DataInputStream(new ByteArrayInputStream(band[b])), count, ref, top, xdim, y1 - y0, near, radius);
+				v = decodeBand(new DataInputStream(new ByteArrayInputStream(band[b])), count, ref, top, xdim, y1 - y0, near, radius, differences, shift);
 			}
 			catch(IOException e)
 			{
@@ -1478,9 +1607,11 @@ public class GenericWriter2
 	}
 
 	/**
-	 * Writes a file in the Generic 2 format: id FORMAT_ID, FORMAT_VERSION, width and height (unsigned shorts), the
-	 * Color Resolution, the Pixel Resolution, the Chroma Resolution, the Chroma
-	 * Color Resolution, Near and Chroma Near (bytes); each part's fit radius
+	 * Writes a file in the Generic 2 format: id FORMAT_ID, FORMAT_VERSION,
+	 * width and height (unsigned shorts), the Color Resolution, the Pixel
+	 * Resolution, the Chroma Resolution and the Chroma Color Resolution
+	 * (bytes), Near and Chroma Near (unsigned shorts; bytes in version 1);
+	 * each part's fit radius
 	 * (a byte each: lumaRadius, then chromaRadius with a Chroma Resolution;
 	 * Co and Cg's fits use Y as rebuilt, made their size); the number of
 	 * bands n (a byte); per part (G, B-G and R-G; or Y, then Co and Cg) its n
@@ -1515,8 +1646,8 @@ public class GenericWriter2
 		out.writeByte(pixel_quant);
 		out.writeByte(chroma);
 		out.writeByte(chroma_shift);
-		out.writeByte(near);
-		out.writeByte(chroma_near);
+		out.writeShort(near);
+		out.writeShort(chroma_near);
 		for(Part p : part)
 			out.writeByte(p.radius);
 		int n = part[0].band.length;

@@ -7639,6 +7639,23 @@ public class DeltaMapper
 		 */
 		final boolean extra;
 		/**
+		 * The contexts' shift: they see the deltas, the values, the
+		 * prediction and the earlier channels' deltas shifted right by it
+		 * (sd and sv), so a deep image's contexts see about 10-bit sizes
+		 * (DeepImage.contextShift); 0 for 8-bit images, so their files don't
+		 * change.
+		 */
+		final int shift;
+		/**
+		 * With a shift, the deltas and values shifted (filled below scaled_to
+		 * as the pixels come: scaleTo).
+		 */
+		int[] sd, sv;
+		/**
+		 * How far sd and sv are filled.
+		 */
+		int scaled_to;
+		/**
 		 * The block's prediction at the pixel being coded (interior pixels; set
 		 * before encode or decode when opinions is true).
 		 */
@@ -7701,6 +7718,29 @@ public class DeltaMapper
 		 */
 		MixedModels(int n_symbols, int[][] previous, int xdim, int n, boolean opinions, boolean extra)
 		{
+			this(n_symbols, previous, xdim, n, opinions, extra, 0);
+		}
+
+		/**
+		 * As {@link #MixedModels(int, int[][], int, int, boolean, boolean)},
+		 * with the contexts' shift (a deep image's: DeepImage.contextShift).
+		 *
+		 * @param n_symbols the number of symbols
+		 * @param previous  the deltas of the channels coded before this one
+		 * @param xdim      the row width
+		 * @param n         the number of deltas
+		 * @param opinions  whether the contexts include the second opinions
+		 * @param extra     whether a channel with none before it gets the error signs' model
+		 * @param shift     the contexts' shift (0: none)
+		 */
+		MixedModels(int n_symbols, int[][] previous, int xdim, int n, boolean opinions, boolean extra, int shift)
+		{
+			this.shift     = shift;
+			if(shift > 0)
+			{
+				sd = new int[n];
+				sv = new int[n];
+			}
 			this.n_symbols = n_symbols;
 			this.xdim      = xdim;
 			this.opinions  = opinions;
@@ -7818,7 +7858,7 @@ public class DeltaMapper
 				for(int k = cross_rows * xdim, end = k + xdim; k < end; k++)
 				{
 					int t = 0;
-					for(int[] p : previous) t += Math.abs(p[k]);
+					for(int[] p : previous) t += Math.abs(p[k] >> shift);
 					cross[k] = t;
 				}
 			// The 3x3 sums (s9) from the columns' sums over the three rows
@@ -7852,6 +7892,45 @@ public class DeltaMapper
 			}
 			earlier_rows = Math.max(earlier_rows, y1);
 			earlier_end  = (earlier_rows >= ydim) ? Integer.MAX_VALUE : earlier_rows * xdim;
+		}
+
+		/**
+		 * Sets each model's context at pixel k (contexts), with the deltas,
+		 * values and prediction shifted right by shift if there is one.
+		 *
+		 * @param k the pixel
+		 * @param d the deltas (read below k only)
+		 * @param v the channel's values (read below k only)
+		 */
+		void scaledContexts(int k, int[] d, int[] v)
+		{
+			if(shift == 0)
+			{
+				contexts(k, d, v);
+				return;
+			}
+			scaleTo(k, d, v);
+			int p = prediction;
+			prediction = p >> shift;
+			contexts(k, sd, sv);
+			prediction = p;
+		}
+
+		/**
+		 * Fills sd and sv, the deltas and values shifted right by shift, below
+		 * pixel k (where they're final: the pixels come in order).
+		 *
+		 * @param k the pixel
+		 * @param d the deltas
+		 * @param v the values
+		 */
+		void scaleTo(int k, int[] d, int[] v)
+		{
+			for(; scaled_to < k; scaled_to++)
+			{
+				sd[scaled_to] = d[scaled_to] >> shift;
+				sv[scaled_to] = v[scaled_to] >> shift;
+			}
 		}
 
 		/**
@@ -7924,6 +8003,27 @@ public class DeltaMapper
 		 * @return its context
 		 */
 		int context(int k, int[] d, int[] v, int j)
+		{
+			if(shift == 0)
+				return unscaledContext(k, d, v, j);
+			scaleTo(k, d, v);
+			int p = prediction;
+			prediction = p >> shift;
+			int c = unscaledContext(k, sd, sv, j);
+			prediction = p;
+			return c;
+		}
+
+		/**
+		 * context's work, on the deltas and values (and prediction) as given.
+		 *
+		 * @param k the pixel
+		 * @param d the deltas (read below k only)
+		 * @param v the channel's values (read below k only)
+		 * @param j the model
+		 * @return its context
+		 */
+		private int unscaledContext(int k, int[] d, int[] v, int j)
 		{
 			if(k >= earlier_end) earlierRows(k / xdim + 1);
 			if(k - row_start >= xdim || k < row_start) startRow(k, d, v);
@@ -8147,7 +8247,7 @@ public class DeltaMapper
 		 */
 		void encode(ArithmeticMapper.RangeEncoder enc, int k, int s, int[] d, int[] v)
 		{
-			contexts(k, d, v);
+			scaledContexts(k, d, v);
 			long a = 0, b = 0;
 			for(int j = 0; j < m; j++)
 			{
@@ -8177,7 +8277,7 @@ public class DeltaMapper
 		 */
 		int decode(ArithmeticMapper.RangeDecoder dec, int k, int[] d, int[] v)
 		{
-			contexts(k, d, v);
+			scaledContexts(k, d, v);
 			long t = dec.target((1L << MIX_R_BITS) + n_symbols, inv_range_total);
 			return (m == 3) ? decode3(dec, t) : decode2(dec, t);
 		}
@@ -8310,9 +8410,27 @@ public class DeltaMapper
 	 */
 	public static byte[] packMixedDeltas(int[] delta, int[] values, int[][] previous, int xdim, boolean opinions) throws java.io.IOException
 	{
+		return packMixedDeltas(delta, values, previous, xdim, opinions, 0);
+	}
+
+	/**
+	 * As {@link #packMixedDeltas(int[], int[], int[][], int, boolean)}, with
+	 * the contexts' shift (a deep image's: DeepImage.contextShift).
+	 *
+	 * @param delta    the deltas
+	 * @param values   the channel as the decoder rebuilds it (before any minimum is added back)
+	 * @param previous the deltas of the channels coded before this one
+	 * @param xdim     the row width
+	 * @param opinions whether the contexts include the second opinions
+	 * @param shift    the contexts' shift (0: none)
+	 * @return the coded bytes
+	 * @throws java.io.IOException never in practice (a byte stream)
+	 */
+	public static byte[] packMixedDeltas(int[] delta, int[] values, int[][] previous, int xdim, boolean opinions, int shift) throws java.io.IOException
+	{
 		int[] min  = new int[1];
 		int[] rank = rankTable(delta, min);
-		MixedModels models = new MixedModels(rank.length, previous, xdim, delta.length, opinions);
+		MixedModels models = new MixedModels(rank.length, previous, xdim, delta.length, opinions, false, shift);
 		ArithmeticMapper.RangeEncoder enc = new ArithmeticMapper.RangeEncoder(delta.length / 2);
 		for(int k = 0; k < delta.length; k++)
 		{
@@ -8356,6 +8474,12 @@ public class DeltaMapper
 		 * @param value the delta value of each rank
 		 * @param coded the coded bytes
 		 */
+		/**
+		 * The contexts' shift (a deep image's, DeepImage.contextShift): set by
+		 * the reader after reading, 0 otherwise.
+		 */
+		int shift;
+
 		MixedDeltas(int[] value, byte[] coded) { this.value = value; this.coded = coded; arriving = null; }
 
 		/**
@@ -8439,7 +8563,26 @@ public class DeltaMapper
 	 */
 	public static int[] unpackMixedDeltas(byte[] packed, int[] values, int[][] previous, int xdim, int[] prediction) throws java.io.IOException
 	{
+		return unpackMixedDeltas(packed, values, previous, xdim, prediction, 0);
+	}
+
+	/**
+	 * As {@link #unpackMixedDeltas(byte[], int[], int[][], int, int[])}, with
+	 * the contexts' shift the bytes were coded with.
+	 *
+	 * @param packed     what packMixedDeltas returned
+	 * @param values     the channel's values
+	 * @param previous   the deltas of the channels coded before this one
+	 * @param xdim       the row width
+	 * @param prediction the block's prediction at each pixel, or null
+	 * @param shift      the contexts' shift (0: none)
+	 * @return the deltas
+	 * @throws java.io.IOException if the bytes are short
+	 */
+	public static int[] unpackMixedDeltas(byte[] packed, int[] values, int[][] previous, int xdim, int[] prediction, int shift) throws java.io.IOException
+	{
 		MixedDeltas md = readMixedDeltas(new java.io.DataInputStream(new java.io.ByteArrayInputStream(packed)));
+		md.shift = shift;
 		MixedDecoder dec = new MixedDecoder(md, previous, xdim, values.length, prediction != null);
 		int[] d = new int[values.length];
 		for(int k = 0; k < d.length; k++) dec.next(k, d, values, (prediction != null) ? prediction[k] : 0);
@@ -8549,7 +8692,7 @@ public class DeltaMapper
 		 */
 		MixedDecoder(MixedDeltas md, int[][] previous, int xdim, int n, boolean opinions, boolean extra)
 		{
-			models = new MixedModels(md.value.length, previous, xdim, n, opinions, extra);
+			models = new MixedModels(md.value.length, previous, xdim, n, opinions, extra, md.shift);
 			dec    = (md.arriving != null) ? new ArithmeticMapper.RangeDecoder(md.arriving) : new ArithmeticMapper.RangeDecoder(md.coded);
 			value  = md.value;
 		}

@@ -107,9 +107,29 @@ public class ContextTables
 	 */
 	static int ownContext(int[] d, int[] v, int k, int x, int y, int xdim, int prediction)
 	{
+		return ownContext(d, v, k, x, y, xdim, prediction, 0);
+	}
+
+	/**
+	 * As {@link #ownContext(int[], int[], int, int, int, int, int)}, with the
+	 * activity and the opinion's difference shifted right by shift (a deep
+	 * image's contexts' shift, DeepImage.contextShift; 0 for 8-bit images).
+	 *
+	 * @param d          the deltas (read below k only)
+	 * @param v          the values (read below k only)
+	 * @param k          the pixel
+	 * @param x          its column
+	 * @param y          its row
+	 * @param xdim       the width
+	 * @param prediction the rebuilding's prediction at k (used inside the image only)
+	 * @param shift      the contexts' shift
+	 * @return the context
+	 */
+	static int ownContext(int[] d, int[] v, int k, int x, int y, int xdim, int prediction, int shift)
+	{
 		if(y >= 1 && x >= 1 && x < xdim - 1)
 			return interiorContext(Math.abs(d[k - 1]) + Math.abs(d[k - xdim]) + Math.abs(d[k - xdim - 1]) + Math.abs(d[k - xdim + 1]),
-			                       v[k - 1], v[k - xdim], v[k - xdim - 1], prediction);
+			                       v[k - 1], v[k - xdim], v[k - xdim - 1], prediction, shift);
 		int a = (x > 0) ? Math.abs(d[k - 1]) : 0;
 		if(y > 0)
 		{
@@ -117,6 +137,7 @@ public class ContextTables
 			if(x > 0) a += Math.abs(d[k - xdim - 1]);
 			if(x < xdim - 1) a += Math.abs(d[k - xdim + 1]);
 		}
+		a = a >> shift;
 		return DeltaMapper.MIX_ACTIVITY_TABLE[Math.min(a, DeltaMapper.MIX_ACTIVITY_TABLE.length - 1)] * DeltaMapper.MIX_OPINION_LEVELS
 		       + DeltaMapper.MIX_OPINION_LEVELS / 2;
 	}
@@ -134,8 +155,26 @@ public class ContextTables
 	 */
 	static int interiorContext(int activity, int w, int n, int nw, int prediction)
 	{
-		return DeltaMapper.MIX_ACTIVITY_TABLE[Math.min(activity, DeltaMapper.MIX_ACTIVITY_TABLE.length - 1)] * DeltaMapper.MIX_OPINION_LEVELS
-		       + DeltaMapper.MIX_OPINION_LEVELS / 2 + DeltaMapper.gradientLevel(DeltaMapper.med(w, n, nw) - prediction);
+		return interiorContext(activity, w, n, nw, prediction, 0);
+	}
+
+	/**
+	 * As {@link #interiorContext(int, int, int, int, int)}, with the activity
+	 * and the opinion's difference shifted right by shift.
+	 *
+	 * @param activity   the sum of the neighbours' deltas' sizes
+	 * @param w          the value to the left
+	 * @param n          the value above
+	 * @param nw         the value above left
+	 * @param prediction the rebuilding's prediction
+	 * @param shift      the contexts' shift
+	 * @return the context
+	 */
+	static int interiorContext(int activity, int w, int n, int nw, int prediction, int shift)
+	{
+		int a = activity >> shift;
+		return DeltaMapper.MIX_ACTIVITY_TABLE[Math.min(a, DeltaMapper.MIX_ACTIVITY_TABLE.length - 1)] * DeltaMapper.MIX_OPINION_LEVELS
+		       + DeltaMapper.MIX_OPINION_LEVELS / 2 + DeltaMapper.gradientLevel((DeltaMapper.med(w, n, nw) - prediction) >> shift);
 	}
 
 	/**
@@ -381,7 +420,21 @@ public class ContextTables
 	 */
 	static DeltaMapper.MixedModels contextModels(int[][] previous, int xdim, int n)
 	{
-		return new DeltaMapper.MixedModels(0, previous, xdim, n, true);
+		return contextModels(previous, xdim, n, 0);
+	}
+
+	/**
+	 * As {@link #contextModels(int[][], int, int)}, with the contexts' shift.
+	 *
+	 * @param previous the earlier channels' deltas
+	 * @param xdim     the width
+	 * @param n        the number of deltas
+	 * @param shift    the contexts' shift (0: none)
+	 * @return the models
+	 */
+	static DeltaMapper.MixedModels contextModels(int[][] previous, int xdim, int n, int shift)
+	{
+		return new DeltaMapper.MixedModels(0, previous, xdim, n, true, false, shift);
 	}
 
 	/**
@@ -413,6 +466,23 @@ public class ContextTables
 	 */
 	static byte[] code(int[] delta, int[] value, int offset, int xdim) throws IOException
 	{
+		return code(delta, value, offset, xdim, 0);
+	}
+
+	/**
+	 * As {@link #code(int[], int[], int, int)}, with the contexts' shift (a
+	 * deep image's, DeepImage.contextShift: ownContext).
+	 *
+	 * @param delta  the deltas
+	 * @param value  the channel's values
+	 * @param offset where the deltas' first value is in value
+	 * @param xdim   the width
+	 * @param shift  the contexts' shift (0: none)
+	 * @return the coded bytes
+	 * @throws IOException never in practice (a byte stream)
+	 */
+	static byte[] code(int[] delta, int[] value, int offset, int xdim, int shift) throws IOException
+	{
 		int n = delta.length;
 		int[] min = new int[1], rank = DeltaMapper.rankTable(delta, min);
 		int symbols = rank.length, precision = precision(symbols);
@@ -424,7 +494,7 @@ public class ContextTables
 		for(int y = 0, k = 0; k < n; y++)
 			for(int x = 0; x < xdim; x++, k++)
 			{
-				ctx[k] = (char) ownContext(delta, v, k, x, y, xdim, v[k] - delta[k]);
+				ctx[k] = (char) ownContext(delta, v, k, x, y, xdim, v[k] - delta[k], shift);
 				count[ctx[k]][rank[delta[k] - min[0]]]++;
 			}
 
@@ -505,6 +575,8 @@ public class ContextTables
 		byte[]  tables;
 		/** The coded bytes. */
 		byte[]  code;
+		/** The contexts' shift (a deep image's, DeepImage.contextShift): set by the reader after reading, 0 otherwise. */
+		int     shift;
 
 		/** An empty one, for read to fill in. */
 		TablesChannel() { }
@@ -555,6 +627,8 @@ public class ContextTables
 		private final DeltaMapper.MixedModels mm;
 		/** The width. */
 		private final int xdim;
+		/** The contexts' shift (the channel's). */
+		private final int shift;
 		/** The rebuilding's prediction at the pixel, and its column and row (version 2). */
 		private int prediction, column, row;
 		/** The model whose contexts are used, and the precision. */
@@ -601,7 +675,8 @@ public class ContextTables
 		TablesDecoder(TablesChannel h, int[][] previous, int xdim, int n) throws IOException
 		{
 			this.xdim = xdim;
-			mm = (h.model == OWN) ? null : contextModels(previous, xdim, n);
+			mm = (h.model == OWN) ? null : contextModels(previous, xdim, n, h.shift);
+			shift = h.shift;
 			if(mm != null && h.model >= mm.m) throw new IOException("bad Context tables coding: model " + h.model + " of " + mm.m);
 			model = h.model; merged = h.merged; precision = h.precision; value = h.value;
 			int contexts = (mm == null) ? OWN_CONTEXTS : merged ? MERGED_CONTEXTS : CONTEXTS, symbols = value.length, top = LEVEL_RANGE * h.steps;
@@ -690,7 +765,7 @@ public class ContextTables
 			int c;
 			if(mm == null)
 			{
-				c = ownContext(d, v, k, column, row, xdim, prediction);
+				c = ownContext(d, v, k, column, row, xdim, prediction, shift);
 				if(++column == xdim) { column = 0; row++; }
 			}
 			else
@@ -766,7 +841,7 @@ public class ContextTables
 					{
 						int n = v[k - xdim], p = (w + n) / 2;
 						int c = interiorContext(Math.abs(dw) + Math.abs(d[k - xdim]) + Math.abs(d[k - xdim - 1]) + Math.abs(d[k - xdim + 1]),
-						                        w, n, v[k - xdim - 1], p);
+						                        w, n, v[k - xdim - 1], p, shift);
 						if(bad[c]) throw new IOException("bad Context tables coding: a context with no table");
 						int low = (int) (x & mask), i = (c << precision) + low;
 						int s = (symbol8 != null) ? symbol8[i] & 0xff : symbol16[i], a = c * symbols + s;
@@ -827,7 +902,7 @@ public class ContextTables
 					{
 						int n = v[k - xdim], p = (w + n) / 2;
 						int c = interiorContext(Math.abs(dw) + Math.abs(d[k - xdim]) + Math.abs(d[k - xdim - 1]) + Math.abs(d[k - xdim + 1]),
-						                        w, n, v[k - xdim - 1], p);
+						                        w, n, v[k - xdim - 1], p, shift);
 						char[] look = lookup[c];
 						if(look == null) throw new IOException("bad Context tables coding: a context with no table");
 						int low = (int) (x & mask), s = look[low];
