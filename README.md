@@ -108,7 +108,12 @@ Chroma Error), Smoothing and Error Correction. The new ones:
 
 Chroma Color Resolution and Chroma Error are greyed out while the Chroma
 Resolution is 0 (and for deep images), keeping their values for when it comes
-back. It starts at Chroma 10, Pixel Error 2, Chroma Error 8; with everything at 0 it's
+back. A slider codes when it's let go (arrow keys at each step), so dragging
+stays smooth on big images, and the window's title shows the file's size and
+compression rate after each change. **View > Decoded / Original / Error (x8)**
+choose what's shown (the error is each colour's, times 8, black where there's
+none), and Ctrl+T switches between the decoded image and the original, to
+compare them in place. It starts at Chroma 10, Pixel Error 2, Chroma Error 8; with everything at 0 it's
 lossless. Apply does the coding (the preview is the image GenericReader2 will
 decode, and Apply prints the file's size), and Save writes it; Decode Check
 decodes it back. Co and Cg's fits use Y as rebuilt, made their size, and the

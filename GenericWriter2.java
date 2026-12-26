@@ -41,6 +41,13 @@ import javax.swing.*;
 // so the preview is the image GenericReader2 will decode; Save writes what
 // Apply coded (and with File > Decode Check, decodes it back to check).
 //
+// Window: a slider being dragged codes when it's let go (arrow keys at each
+// step; Error Correction just redraws, live), and Reset codes once. The title
+// shows the file's size and compression rate after each Apply. View >
+// Decoded, Original and Error (each colour's error times ERROR_SCALE, black
+// where there's none) choose what's shown; Ctrl+T switches between decoded
+// and original.
+//
 // Bands: up to MAX_BANDS bands of rows, each coded as an image of its own,
 // coded and decoded at the same time.
 //
@@ -80,6 +87,16 @@ public class GenericWriter2
 	 */
 	static final int  MAX_NEAR = 16, MAX_CHROMA_NEAR = 40;
 	/**
+	 * What the window shows (View menu): the image as decoded (with the Error
+	 * Correction), the original, or the error.
+	 */
+	static final int  SHOW_DECODED = 0, SHOW_ORIGINAL = 1, SHOW_ERROR = 2;
+	/**
+	 * The Error view's scale: each colour's error (decoded less original, as
+	 * shown) times ERROR_SCALE, so Pixel Error 2 shows as 16 of 255.
+	 */
+	static final int  ERROR_SCALE = 8;
+	/**
 	 * The most bands Save offers (the file holds the number in a byte: at
 	 * most 255).
 	 */
@@ -103,6 +120,29 @@ public class GenericWriter2
 	 * The preview.
 	 */
 	BufferedImage working_image;
+	/**
+	 * The image as the last Apply rebuilt it (full size, in source's order,
+	 * without the Error Correction): kept so the Error Correction and the
+	 * View menu can redraw the preview without coding again.
+	 */
+	int[][]       rebuilt;
+	/**
+	 * The original's pixels as shown (the Error view compares with them).
+	 */
+	int[]         original_pixels;
+	/**
+	 * What the window shows: SHOW_DECODED, SHOW_ORIGINAL or SHOW_ERROR.
+	 */
+	int           showing = SHOW_DECODED;
+	/**
+	 * The settings the last Apply coded with (settingsKey): Apply with the
+	 * same ones (a slider let go where it was) does nothing.
+	 */
+	String        applied_settings;
+	/**
+	 * The last Apply's file size and compression rate, for the title.
+	 */
+	String        coded_status;
 	/**
 	 * The image's file.
 	 */
@@ -202,8 +242,11 @@ public class GenericWriter2
 	 * G-B's (Reset moves them).
 	 */
 	JSlider[] smooth_slider = new JSlider[6];
-	// Set while the Smoothing sliders are set together (the levels for an ISO): one apply() at the end.
-	boolean setting_levels;
+	/**
+	 * Set while sliders are set together (Reset; the Smoothing levels for an
+	 * ISO), so they code once, at the end, not once each.
+	 */
+	boolean setting_sliders;
 
 	/**
 	 * The smoothed image (smoothedSource), kept until the smoothing changes.
@@ -321,7 +364,8 @@ public class GenericWriter2
 				source[0][i] = (pixel[i] >> 16) & 0xff; source[1][i] = (pixel[i] >> 8) & 0xff; source[2][i] = pixel[i] & 0xff;
 			}
 		}
-		working_image = new BufferedImage(image_xdim, image_ydim, BufferedImage.TYPE_INT_RGB);
+		original_pixels = pixel.clone();
+		working_image   = new BufferedImage(image_xdim, image_ydim, BufferedImage.TYPE_INT_RGB);
 		ViewerSupport.setPixels(working_image, pixel);
 
 		view = new ViewerSupport("Generic Writer 2  " + filename, image_xdim, image_ydim);
@@ -334,8 +378,32 @@ public class GenericWriter2
 		open_item.addActionListener(e -> { FileDialog fd = new FileDialog(frame, "Open Image", FileDialog.LOAD); fd.setVisible(true); if(fd.getFile() != null) new GenericWriter2(fd.getDirectory() + fd.getFile()); });
 		file_menu.add(open_item); file_menu.addSeparator();
 		JMenuItem reset_item = new JMenuItem("Reset");
-		reset_item.addActionListener(e -> { pixel_quant = 0; pixel_shift = 0; correction = 0; Arrays.fill(smooth_bilateral, 0); Arrays.fill(smooth_anisotropic, 0); pquant_slider.setValue(0); pshift_slider.setValue(0); corr_slider.setValue(0); for(JSlider s : smooth_slider) s.setValue(0);
-		                                    chroma = 0; chroma_shift = 0; near = 0; chroma_near = 0; chroma_slider.setValue(0); cshift_slider.setValue(0); near_slider.setValue(0); cnear_slider.setValue(0); apply(); });
+		reset_item.addActionListener(e ->
+		{
+			// Everything to 0 (lossless), coded once at the end.
+			setting_sliders = true;
+			pixel_quant  = 0;
+			pixel_shift  = 0;
+			correction   = 0;
+			chroma       = 0;
+			chroma_shift = 0;
+			near         = 0;
+			chroma_near  = 0;
+			Arrays.fill(smooth_bilateral, 0);
+			Arrays.fill(smooth_anisotropic, 0);
+			pquant_slider.setValue(0);
+			pshift_slider.setValue(0);
+			corr_slider.setValue(0);
+			chroma_slider.setValue(0);
+			cshift_slider.setValue(0);
+			near_slider.setValue(0);
+			cnear_slider.setValue(0);
+			for(JSlider slider : smooth_slider)
+				slider.setValue(0);
+			setting_sliders = false;
+			updateChromaControls();
+			apply();
+		});
 		file_menu.add(reset_item);
 		JMenuItem save_item = new JMenuItem("Save"); save_item.addActionListener(new SaveHandler()); file_menu.add(save_item);
 		JCheckBoxMenuItem check_item = new JCheckBoxMenuItem("Decode Check", decode_check);
@@ -347,24 +415,25 @@ public class GenericWriter2
 		// Pixel Resolution and Pixel Error (near: each value the coder is given
 		// comes back within it, the error quantized in the coding's loop), then
 		// the Color Resolution. Apply codes the image, so the preview is the
-		// image as decoded.
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Resolution", 0, 10, pixel_quant, v -> { pixel_quant = v; apply(); }, ss)); pquant_slider = ss[0];
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Error", 0, MAX_NEAR, near, v -> { near = v; apply(); }, ss));
+		// image as decoded; a slider being dragged codes when it's let go
+		// (settled), arrow keys at each step.
+		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Resolution", 0, 10, pixel_quant, v -> { pixel_quant = v; if(settled(pquant_slider)) apply(); }, ss)); pquant_slider = ss[0];
+		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Error", 0, MAX_NEAR, near, v -> { near = v; if(settled(near_slider)) apply(); }, ss));
 		near_slider = ss[0];
 		if(pixel_shift > depth - 1) pixel_shift = depth - 1;
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Color Resolution", 0, depth - 1, pixel_shift, v -> { pixel_shift = v; apply(); }, ss)); pshift_slider = ss[0];
+		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Color Resolution", 0, depth - 1, pixel_shift, v -> { pixel_shift = v; if(settled(pshift_slider)) apply(); }, ss)); pshift_slider = ss[0];
 		// Chroma (a submenu, 8-bit images): Y, Co and Cg, Co and Cg smaller
 		// (Chroma Resolution), with their own Color Resolution and their own
 		// Pixel Error (Chroma Error: chroma_near). The last two only do
 		// something with a Chroma Resolution: they're greyed out while it's 0
 		// (updateChromaControls).
 		JMenu chroma_menu = new JMenu("Chroma");
-		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Chroma Resolution", 0, 10, chroma, v -> { chroma = v; updateChromaControls(); apply(); }, ss));
+		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Chroma Resolution", 0, 10, chroma, v -> { chroma = v; updateChromaControls(); if(settled(chroma_slider)) apply(); }, ss));
 		chroma_slider = ss[0];
-		cshift_item   = ViewerSupport.makeSliderDialog(frame, "Chroma Color Resolution", 0, 8, chroma_shift, v -> { chroma_shift = v; apply(); }, ss);
+		cshift_item   = ViewerSupport.makeSliderDialog(frame, "Chroma Color Resolution", 0, 8, chroma_shift, v -> { chroma_shift = v; if(settled(cshift_slider)) apply(); }, ss);
 		cshift_slider = ss[0];
 		chroma_menu.add(cshift_item);
-		cnear_item    = ViewerSupport.makeSliderDialog(frame, "Chroma Error", 0, MAX_CHROMA_NEAR, chroma_near, v -> { chroma_near = v; apply(); }, ss);
+		cnear_item    = ViewerSupport.makeSliderDialog(frame, "Chroma Error", 0, MAX_CHROMA_NEAR, chroma_near, v -> { chroma_near = v; if(settled(cnear_slider)) apply(); }, ss);
 		cnear_slider  = ss[0];
 		chroma_menu.add(cnear_item);
 		if(deep != null)
@@ -383,8 +452,8 @@ public class GenericWriter2
 		{
 			int ch = c;
 			JSlider[] two = new JSlider[2];
-			java.util.function.IntConsumer[] on = {v -> { smooth_bilateral[ch] = v; if(!setting_levels) apply(); },
-			                                       v -> { smooth_anisotropic[ch] = v; if(!setting_levels) apply(); }};
+			java.util.function.IntConsumer[] on = {v -> { smooth_bilateral[ch] = v; if(settled(two[0])) apply(); },
+			                                       v -> { smooth_anisotropic[ch] = v; if(settled(two[1])) apply(); }};
 			smooth_menu.add(ViewerSupport.makeSlidersDialog(frame, SmoothMapper.CHANNEL_NAMES[c], SmoothMapper.FILTER_NAMES, 0, SmoothMapper.MAX_LEVEL,
 			                                                new int[] {smooth_bilateral[c], smooth_anisotropic[c]}, on, two));
 			smooth_slider[2 * c] = two[0]; smooth_slider[2 * c + 1] = two[1];
@@ -406,13 +475,13 @@ public class GenericWriter2
 			iso_item.setText("Levels for " + deep.text.get("Source") + " at ISO " + Exif.isoOf(deep.text));
 			iso_item.addActionListener(e ->
 			{
-				setting_levels = true;
+				setting_sliders = true;
 				for(int c = 0; c < 3; c++)
 				{
 					smooth_bilateral[c] = levels[0][c]; smooth_anisotropic[c] = levels[1][c];
 					smooth_slider[2 * c].setValue(levels[0][c]); smooth_slider[2 * c + 1].setValue(levels[1][c]);
 				}
-				setting_levels = false;
+				setting_sliders = false;
 				System.out.println("Smoothing: " + Arrays.toString(levels[0]) + " bilateral, " + Arrays.toString(levels[1]) + " anisotropic");
 				apply();
 			});
@@ -421,9 +490,9 @@ public class GenericWriter2
 		quant_menu.add(smooth_menu);
 		// Error Correction (below a separator) is not a quantizing step: it blends
 		// the preview back toward the original by correction/10. Preview only;
-		// the saved file is unaffected.
+		// the saved file is unaffected, and nothing is coded again (redraw).
 		quant_menu.addSeparator();
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Error Correction", 0, 10, correction, v -> { correction = v; apply(); }, ss)); corr_slider = ss[0];
+		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Error Correction", 0, 10, correction, v -> { correction = v; redraw(); }, ss)); corr_slider = ss[0];
 
 		// Bands menu: Save codes the image as this many bands of rows, each
 		// decodable on its own (so a reader can decode them at the same time),
@@ -431,9 +500,48 @@ public class GenericWriter2
 		// changes the preview.
 		JMenu bands_menu = new JMenu("Bands");
 		JSlider[] bs = new JSlider[1];
-		bands_menu.add(ViewerSupport.makeSliderDialog(frame, "Number of Bands", 1, MAX_BANDS, bands, v -> { bands = v; view.setStatus(bandText()); }, bs));
+		bands_menu.add(ViewerSupport.makeSliderDialog(frame, "Number of Bands", 1, MAX_BANDS, bands, v -> { bands = v; view.setStatus(statusText()); }, bs));
 
-		menu_bar.add(file_menu); menu_bar.add(view.makeViewMenu()); menu_bar.add(quant_menu); menu_bar.add(bands_menu);
+		// View menu: the zooms, then what's shown: the image as decoded (with
+		// the Error Correction), the original, or the error (each colour's,
+		// times ERROR_SCALE). Ctrl+T switches between decoded and original, to
+		// compare them in place.
+		JMenu view_menu = view.makeViewMenu();
+		view_menu.addSeparator();
+		ButtonGroup          show_group    = new ButtonGroup();
+		JRadioButtonMenuItem decoded_item  = new JRadioButtonMenuItem("Decoded", true);
+		JRadioButtonMenuItem original_item = new JRadioButtonMenuItem("Original");
+		JRadioButtonMenuItem error_item    = new JRadioButtonMenuItem("Error (x" + ERROR_SCALE + ")");
+		decoded_item.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_D, InputEvent.CTRL_DOWN_MASK));
+		original_item.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_G, InputEvent.CTRL_DOWN_MASK));
+		error_item.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_E, InputEvent.CTRL_DOWN_MASK));
+		decoded_item.addActionListener(e -> show(SHOW_DECODED));
+		original_item.addActionListener(e -> show(SHOW_ORIGINAL));
+		error_item.addActionListener(e -> show(SHOW_ERROR));
+		show_group.add(decoded_item);
+		show_group.add(original_item);
+		show_group.add(error_item);
+		view_menu.add(decoded_item);
+		view_menu.add(original_item);
+		view_menu.add(error_item);
+		JMenuItem switch_item = new JMenuItem("Switch Decoded and Original");
+		switch_item.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_T, InputEvent.CTRL_DOWN_MASK));
+		switch_item.addActionListener(e ->
+		{
+			if(showing == SHOW_ORIGINAL)
+			{
+				decoded_item.setSelected(true);
+				show(SHOW_DECODED);
+			}
+			else
+			{
+				original_item.setSelected(true);
+				show(SHOW_ORIGINAL);
+			}
+		});
+		view_menu.add(switch_item);
+
+		menu_bar.add(file_menu); menu_bar.add(view_menu); menu_bar.add(quant_menu); menu_bar.add(bands_menu);
 
 		view.setImage(original_image);
 		view.show();
@@ -539,9 +647,48 @@ public class GenericWriter2
 	 */
 	void apply()
 	{
+		String settings = settingsKey();
+		if(applied && settings.equals(applied_settings))
+			return;
 		applied = false;
-		try { applyImpl(); applied = true; }
-		catch(Exception e) { System.out.println("Apply: " + e); e.printStackTrace(); }
+		try
+		{
+			applyImpl();
+			applied          = true;
+			applied_settings = settings;
+		}
+		catch(Exception e)
+		{
+			System.out.println("Apply: " + e);
+			e.printStackTrace();
+		}
+	}
+
+	/**
+	 * Whether a slider's change should code the image now: not while it's
+	 * being dragged (it codes when it's let go), nor while sliders are being
+	 * set together (setting_sliders).
+	 *
+	 * @param slider the slider
+	 * @return whether to Apply
+	 */
+	boolean settled(JSlider slider)
+	{
+		if(setting_sliders)
+			return false;
+		return !slider.getValueIsAdjusting();
+	}
+
+	/**
+	 * The settings Apply codes with, as text (the Bands too, since Apply codes
+	 * the bands Save will write).
+	 *
+	 * @return the settings
+	 */
+	String settingsKey()
+	{
+		return pixel_quant + " " + pixel_shift + " " + chroma + " " + chroma_shift + " " + near + " " + chroma_near + " " + bandsUsed() + " "
+		       + Arrays.toString(smooth_bilateral) + " " + Arrays.toString(smooth_anisotropic);
 	}
 
 	/**
@@ -551,8 +698,10 @@ public class GenericWriter2
 	 * the usual ones, G, B-G and R-G; with one, Y at the Pixel Resolution,
 	 * and Co and Cg (YCoCg-R, each plus 255) smaller again by the Chroma
 	 * Resolution, with the Chroma Color Resolution.
+	 *
+	 * @throws IOException never in practice (fileSize writes nothing)
 	 */
-	private void applyImpl()
+	private void applyImpl() throws IOException
 	{
 		parts = null;
 		long    start = System.nanoTime();
@@ -621,16 +770,109 @@ public class GenericWriter2
 			bgr = fromYCoCg(yy, oo, ee);
 		}
 		code_time = System.nanoTime() - start;
-		long bytes = 0;
-		for(Part p : parts)
-			for(byte[] b : p.band)
-				bytes += b.length;
-		long raw = (long) image_xdim * image_ydim * 3;
+		long bytes = fileSize();
+		long raw   = (long) image_xdim * image_ydim * 3;
 		if(deep != null)
 			raw = raw * 2;
-		System.out.println(String.format("Apply coded the image in %s: about %,d bytes, compression rate %.4f",
-		                                 ViewerSupport.formatDuration(code_time), bytes, (double) bytes / raw));
-		showPreview(bgr);
+		double rate = (double) bytes / raw;
+		coded_status = String.format("%,d bytes, compression rate %.4f", bytes, rate);
+		System.out.println(String.format("Apply coded the image in %s: %,d bytes, compression rate %.4f",
+		                                 ViewerSupport.formatDuration(code_time), bytes, rate));
+		rebuilt = bgr;
+		redraw();
+	}
+
+	/**
+	 * The size of the file Save would write now (writeFile, with a deep
+	 * image's prefix).
+	 *
+	 * @return the size in bytes
+	 * @throws IOException never in practice (nothing is written)
+	 */
+	long fileSize() throws IOException
+	{
+		long[] count = new long[1];
+		OutputStream counter = new OutputStream()
+		{
+			@Override public void write(int b) { count[0]++; }
+			@Override public void write(byte[] b, int off, int len) { count[0] += len; }
+		};
+		DataOutputStream out = new DataOutputStream(counter);
+		if(deep != null)
+			deep.writePrefix(out);
+		writeFile(out, parts, image_xdim, image_ydim, pixel_shift, pixel_quant, coded_chroma, chroma_shift, near, chroma_near);
+		out.flush();
+		return count[0];
+	}
+
+	/**
+	 * The window's title text in place of the zoom: the last Apply's file
+	 * size and compression rate, what's shown if it isn't the decoded image,
+	 * and the bands.
+	 *
+	 * @return the text
+	 */
+	String statusText()
+	{
+		String text = "coding...";
+		if(coded_status != null)
+			text = coded_status;
+		if(showing == SHOW_ORIGINAL)
+			text = text + "  |  showing the original";
+		else if(showing == SHOW_ERROR)
+			text = text + "  |  showing the error x" + ERROR_SCALE;
+		if(bandsUsed() > 1)
+			text = text + "  |  " + bandText();
+		return text;
+	}
+
+	/**
+	 * Shows the decoded image, the original or the error (View menu).
+	 *
+	 * @param what SHOW_DECODED, SHOW_ORIGINAL or SHOW_ERROR
+	 */
+	void show(int what)
+	{
+		showing = what;
+		redraw();
+	}
+
+	/**
+	 * Draws what the View menu chose from the last Apply's image, without
+	 * coding again: the decoded image with the Error Correction, the
+	 * original, or the error (each colour's, decoded less original as shown,
+	 * its size times ERROR_SCALE: black where there's none); and the title.
+	 */
+	void redraw()
+	{
+		if(rebuilt == null)
+			return;
+		if(showing == SHOW_ORIGINAL)
+			view.setImage(original_image);
+		else
+		{
+			int[] decoded = previewPixels(rebuilt);
+			if(showing == SHOW_ERROR)
+			{
+				int[] error = new int[decoded.length];
+				for(int i = 0; i < decoded.length; i++)
+				{
+					int pixel = 0;
+					for(int shift = 0; shift <= 16; shift += 8)
+					{
+						int a = (decoded[i] >> shift) & 0xff;
+						int b = (original_pixels[i] >> shift) & 0xff;
+						int e = Math.min(255, Math.abs(a - b) * ERROR_SCALE);
+						pixel = pixel | (e << shift);
+					}
+					error[i] = pixel;
+				}
+				decoded = error;
+			}
+			ViewerSupport.setPixels(working_image, decoded);
+			view.setImage(working_image);
+		}
+		view.setStatus(statusText());
 	}
 
 	/**
@@ -652,21 +894,30 @@ public class GenericWriter2
 	}
 
 	/**
-	 * Shows the image as rebuilt (with the Error Correction, preview only).
+	 * The image as rebuilt, as shown (with the Error Correction, preview
+	 * only); the rebuilt image itself isn't changed.
 	 *
 	 * @param bgr the image's channels, full size, in source's order
+	 * @return the pixels
 	 */
-	private void showPreview(int[][] bgr)
+	private int[] previewPixels(int[][] bgr)
 	{
 		int[] rgb;
 		double f = correction / 10.0;
 		if(deep != null)
 		{
 			// A deep image's preview: corrected at its precision, then shown as DeepImage makes it.
+			int[][] shown = bgr;
 			if(correction != 0)
+			{
+				shown = new int[3][];
 				for(int c = 0; c < 3; c++)
-					for(int i = 0; i < bgr[c].length; i++) bgr[c][i] += (int)((source[c][i] - bgr[c][i]) * f);
-			rgb = deep.displayPixels(bgr[0], bgr[1], bgr[2]);
+				{
+					shown[c] = bgr[c].clone();
+					for(int i = 0; i < shown[c].length; i++) shown[c][i] += (int)((source[c][i] - shown[c][i]) * f);
+				}
+			}
+			rgb = deep.displayPixels(shown[0], shown[1], shown[2]);
 		}
 		else
 		{
@@ -678,8 +929,7 @@ public class GenericWriter2
 				rgb[i] = (b << 16) + (g << 8) + r;
 			}
 		}
-		ViewerSupport.setPixels(working_image, rgb);
-		view.setImage(working_image);
+		return rgb;
 	}
 
 	// ---- Save ---------------------------------------------------------------
