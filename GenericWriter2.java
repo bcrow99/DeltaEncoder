@@ -795,7 +795,10 @@ public class GenericWriter2
 	// rebuilt from it at once, so the fit, the predictions and the contexts all
 	// use what the reader will have. The coded symbol is the error's multiple;
 	// the contexts get the error as rebuilt (the multiple times the step), so
-	// they see errors the size they are. With Near 0 the coding is the same as
+	// they see errors the size they are. The first channel of each part (G,
+	// or Y, or Co) also mixes in the error signs' model
+	// (DeltaMapper.MixedModels.extraContext), in place of the cross model it
+	// has no channel for: about 1% smaller. With Near 0 the coding is otherwise the same as
 	// GenericWriter's LS deltas, context aware.
 
 	/**
@@ -1006,7 +1009,7 @@ public class GenericWriter2
 			int[]   min      = new int[1];
 			int[]   rank     = DeltaMapper.rankTable(symbol, min);
 			int[][] previous = Arrays.copyOf(error, c);
-			DeltaMapper.MixedModels           models = new DeltaMapper.MixedModels(rank.length, previous, xdim, n, true);
+			DeltaMapper.MixedModels           models = new DeltaMapper.MixedModels(rank.length, previous, xdim, n, true, true);
 			ArithmeticMapper.RangeEncoder     enc    = new ArithmeticMapper.RangeEncoder(n / 2);
 			for(int k = 0; k < n; k++)
 			{
@@ -1055,7 +1058,7 @@ public class GenericWriter2
 				ref = rebuilt[c - 1];
 			v[0] = init;
 			DeltaMapper.RowFit       fit = new DeltaMapper.RowFit(v, ref, xdim, radius, EVERY);
-			DeltaMapper.MixedDecoder dec = new DeltaMapper.MixedDecoder(md, Arrays.copyOf(error, c), xdim, n, true);
+			DeltaMapper.MixedDecoder dec = new DeltaMapper.MixedDecoder(md, Arrays.copyOf(error, c), xdim, n, true, true);
 			fit.start(1);
 			for(int y = 0; y < ydim; y++)
 			{

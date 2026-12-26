@@ -116,12 +116,18 @@ fits' windows grow with the errors (Y's radius 10 up to Pixel Error 2, then
 3 Pixel Error + 2; Co and Cg's 28 + Chroma Error). Bands and deep images work as in GenericWriter (a
 deep image gets Pixel Error, not Chroma).
 
+The first channel of each part (G, or Y, or Co), which has no channel before
+it for the coding's cross model, mixes in a model of the errors' signs and
+sizes around it instead (DeltaMapper.MixedModels.extraContext; off for every
+other coder, so their files don't change): about 1% smaller.
+
 On the backyard2 crops (24 frames, 2048 x 2048, ISO 50 to 3200) the files are
-6-18% smaller than LS_Writer2's at the same settings, and the same quality.
-Against JPEG at the same SSIM (JPEG 4:2:0, qualities 10 to 90): 1.09 times
-JPEG's size at Chroma 10, Pixel Error 2, Chroma Error 8 (rate 0.077, SSIM
-0.982), 1.17 at Pixel Error 3 and Chroma Error 12, 1.18 at 4 and 16, and 1.34
-at 6 and 24. At ISO 3200 with Pixel Error 4 the files are smaller than JPEG's (0.92).
+7-19% smaller than LS_Writer2's at the same settings, and the same quality.
+Against JPEG at the same SSIM (JPEG 4:2:0, qualities 10 to 90): 1.07 times
+JPEG's size at Chroma 10, Pixel Error 2, Chroma Error 8 (rate 0.076, SSIM
+0.982), 1.16 at Pixel Error 3 and Chroma Error 12, 1.16 at 4 and 16, and 1.32
+at 6 and 24. At ISO 3200 with Pixel Error 4 the files are smaller than JPEG's
+(0.91).
 
 HuffmanWriter2 and HuffmanReader2 have a Huffman coding of their own: the
 deltas (least-squares or average, the **Delta** menu) are coded directly, with

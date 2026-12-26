@@ -7483,6 +7483,12 @@ public class DeltaMapper
 	static final int MIX_OPINION_LEVELS = 9;
 
 	/**
+	 * The number of contexts of the error signs' model (MixedModels.extraContext):
+	 * 12 activity buckets, 81 sign patterns, 3 opinions.
+	 */
+	static final int EXTRA_CONTEXTS = ACTIVITY_LIMIT.length * 81 * 3;
+
+	/**
 	 * The activity bucket of each value 0 to 255 (larger values use the last).
 	 */
 	static final int[] MIX_ACTIVITY_TABLE = bucketTable(ACTIVITY_LIMIT, 256);
@@ -7622,6 +7628,17 @@ public class DeltaMapper
 		 */
 		final boolean opinions;
 		/**
+		 * Whether there are no channels coded before this one (previous is
+		 * empty): then models 1 and 2's cross contexts have nothing to use.
+		 */
+		final boolean alone;
+		/**
+		 * Whether a channel with no channels before it gets a third model,
+		 * the error signs' (extraContext), in place of model 2 (GenericWriter2's
+		 * coding; off everywhere else, so their files don't change).
+		 */
+		final boolean extra;
+		/**
 		 * The block's prediction at the pixel being coded (interior pixels; set
 		 * before encode or decode when opinions is true).
 		 */
@@ -7667,13 +7684,40 @@ public class DeltaMapper
 		 */
 		MixedModels(int n_symbols, int[][] previous, int xdim, int n, boolean opinions)
 		{
+			this(n_symbols, previous, xdim, n, opinions, false);
+		}
+
+		/**
+		 * As {@link #MixedModels(int, int[][], int, int, boolean)}, with or
+		 * without the error signs' model (extra: only for a channel with no
+		 * channels before it, which then mixes three models too).
+		 *
+		 * @param n_symbols the number of symbols
+		 * @param previous  the deltas of the channels coded before this one
+		 * @param xdim      the row width
+		 * @param n         the number of deltas
+		 * @param opinions  whether the contexts include the second opinions
+		 * @param extra     whether a channel with none before it gets the error signs' model
+		 */
+		MixedModels(int n_symbols, int[][] previous, int xdim, int n, boolean opinions, boolean extra)
+		{
 			this.n_symbols = n_symbols;
 			this.xdim      = xdim;
 			this.opinions  = opinions;
+			this.alone     = previous.length == 0;
+			this.extra     = extra && alone;
 			int contexts = opinions ? CONTEXTS * MIX_OPINION_LEVELS : CONTEXTS;
-			m     = (previous.length == 0) ? 2 : 3;
-			f     = new int[m][contexts][n_symbols];
-			total = new int[m][contexts];
+			m     = (previous.length == 0 && !this.extra) ? 2 : 3;
+			f     = new int[m][][];
+			total = new int[m][];
+			for(int j = 0; j < m; j++)
+			{
+				int size = contexts;
+				if(this.extra && j == 2)
+					size = EXTRA_CONTEXTS;
+				f[j]     = new int[size][n_symbols];
+				total[j] = new int[size];
+			}
 			for(int[][] fm : f) for(int[] fc : fm) Arrays.fill(fc, 1);
 			for(int[] t : total) Arrays.fill(t, n_symbols);
 			w = new long[m];
@@ -7683,8 +7727,78 @@ public class DeltaMapper
 			inv_range_total = 1.0 / ((1L << MIX_R_BITS) + n_symbols);
 			cb = new int[n]; fwd = new int[n]; c9b = new int[n];
 			this.previous = previous;
-			cross = (m == 3) ? new int[n] : null;
-			earlier_end = (m == 3) ? 0 : Integer.MAX_VALUE;
+			cross = (!alone) ? new int[n] : null;
+			earlier_end = (!alone) ? 0 : Integer.MAX_VALUE;
+		}
+
+		/**
+		 * The error signs' model's context (extra), for a channel with no
+		 * channels before it: the size of the errors around the pixel (twice
+		 * left's and above's, plus above-left's, above-right's, two to the
+		 * left, two above, and above-right one row higher, two left of
+		 * above-left and two right of above-right, halved; 12 activity
+		 * buckets), the signs of the errors left, above, above-left and
+		 * above-right (3 each: 81), and the second opinion of the pixel to the
+		 * left, coarsely (-4 to -2, -1 to 1, 2 to 4: 3). A fit's errors keep
+		 * their signs from pixel to pixel more than the other models can show.
+		 * On the backyard2 crops (GenericWriter2) Y is 1% smaller with it at
+		 * Pixel Error 2, 1.3% at 4, 0.4% lossless.
+		 *
+		 * @param k the pixel
+		 * @param x its column
+		 * @param d the deltas (read below k only)
+		 * @param v the channel's values (read below k only)
+		 * @return its context, 0 to EXTRA_CONTEXTS - 1
+		 */
+		int extraContext(int k, int x, int[] d, int[] v)
+		{
+			int w     = 0;
+			int ww    = 0;
+			int n     = 0;
+			int nn    = 0;
+			int nw    = 0;
+			int ne    = 0;
+			int nne   = 0;
+			int nww   = 0;
+			int nee   = 0;
+			boolean up  = k >= xdim;
+			boolean up2 = k >= 2 * xdim;
+			if(x >= 1)
+				w = d[k - 1];
+			if(x >= 2)
+				ww = d[k - 2];
+			if(up)
+			{
+				n = d[k - xdim];
+				if(x >= 1)
+					nw = d[k - xdim - 1];
+				if(x < xdim - 1)
+					ne = d[k - xdim + 1];
+				if(x >= 2)
+					nww = d[k - xdim - 2];
+				if(x < xdim - 2)
+					nee = d[k - xdim + 2];
+			}
+			if(up2)
+			{
+				nn = d[k - 2 * xdim];
+				if(x < xdim - 1)
+					nne = d[k - 2 * xdim + 1];
+			}
+			int size = 2 * (Math.abs(w) + Math.abs(n)) + Math.abs(nw) + Math.abs(ne) + Math.abs(ww) + Math.abs(nn)
+			         + Math.abs(nne) + Math.abs(nww) + Math.abs(nee);
+			int activity = MIX_ACTIVITY_TABLE[Math.min(size / 2, MIX_ACTIVITY_TABLE.length - 1)];
+			int signs    = (((Integer.signum(w) + 1) * 3 + Integer.signum(n) + 1) * 3 + Integer.signum(nw) + 1) * 3 + Integer.signum(ne) + 1;
+			int opinion  = 1;
+			if(up && x >= 1 && x < xdim - 1)
+			{
+				int level = gradientLevel(v[k - 1] - prediction);
+				if(level <= -2)
+					opinion = 0;
+				else if(level >= 2)
+					opinion = 2;
+			}
+			return (activity * 81 + signs) * 3 + opinion;
 		}
 
 		/**
@@ -7771,7 +7885,7 @@ public class DeltaMapper
 			}
 			int c = cb[k];
 			ctx[0] = MIX_ACTIVITY_TABLE[Math.min((act + g) >> 1, top)] * CROSS_LIMIT.length + c;
-			if(m == 3)
+			if(!alone)
 			{
 				ctx[1] = MIX_ACTIVITY_TABLE[Math.min(act + (fwd[k] >> 1), top)] * CROSS_LIMIT.length + c;
 				ctx[2] = MIX_ACTIVITY_TABLE[Math.min(act, top)] * CROSS_LIMIT.length + c9b[k];
@@ -7791,8 +7905,10 @@ public class DeltaMapper
 				}
 				ctx[0] = ctx[0] * MIX_OPINION_LEVELS + o0;
 				ctx[1] = ctx[1] * MIX_OPINION_LEVELS + o1;
-				if(m == 3) ctx[2] = ctx[2] * MIX_OPINION_LEVELS + o2;
+				if(!alone) ctx[2] = ctx[2] * MIX_OPINION_LEVELS + o2;
 			}
+			if(extra)
+				ctx[2] = extraContext(k, x, d, v);
 		}
 
 		/**
@@ -7812,13 +7928,13 @@ public class DeltaMapper
 			if(k >= earlier_end) earlierRows(k / xdim + 1);
 			if(k - row_start >= xdim || k < row_start) startRow(k, d, v);
 			int x = k - row_start;
-			if(j == 0 || !row_interior || x < 2 || x >= xdim - 1) { contexts(k, d, v); return ctx[j]; }
+			if(j == 0 || !row_interior || x < 2 || x >= xdim - 1 || extra) { contexts(k, d, v); return ctx[j]; }
 			int top = MIX_ACTIVITY_TABLE.length - 1, cross_buckets = CROSS_LIMIT.length, mid = MIX_OPINION_LEVELS / 2;
 			int W = v[k - 1], N = v[k - xdim], NW = v[k - xdim - 1];
 			int act = Math.abs(d[k - 1]) + above_act[x];
 			if(j == 1)
 			{
-				int a = (m == 3) ? act + (fwd[k] >> 1) : act;
+				int a = (!alone) ? act + (fwd[k] >> 1) : act;
 				return (MIX_ACTIVITY_TABLE[Math.min(a, top)] * cross_buckets + cb[k]) * MIX_OPINION_LEVELS + gradientLevel(med(W, N, NW) - prediction) + mid;
 			}
 			return (MIX_ACTIVITY_TABLE[Math.min(act, top)] * cross_buckets + c9b[k]) * MIX_OPINION_LEVELS + gradientLevel(W - prediction) + mid;
@@ -7884,7 +8000,7 @@ public class DeltaMapper
 			int dh  = Math.abs(W - WW) + above_h[x], dv = Math.abs(W - NW) + above_v[x];
 			int c   = cb[k];
 			int c0  = MIX_ACTIVITY_TABLE[Math.min((act + dh + dv) >> 1, top)] * cross_buckets + c, c1, c2 = 0;
-			if(m == 3)
+			if(!alone)
 			{
 				c1 = MIX_ACTIVITY_TABLE[Math.min(act + (fwd[k] >> 1), top)] * cross_buckets + c;
 				c2 = MIX_ACTIVITY_TABLE[Math.min(act, top)] * cross_buckets + c9b[k];
@@ -7899,7 +8015,9 @@ public class DeltaMapper
 			}
 			ctx[0] = c0;
 			ctx[1] = c1;
-			if(m == 3) ctx[2] = c2;
+			if(!alone) ctx[2] = c2;
+			if(extra)
+				ctx[2] = extraContext(k, x, d, v);
 		}
 
 		/**
@@ -8415,7 +8533,23 @@ public class DeltaMapper
 		 */
 		MixedDecoder(MixedDeltas md, int[][] previous, int xdim, int n, boolean opinions)
 		{
-			models = new MixedModels(md.value.length, previous, xdim, n, opinions);
+			this(md, previous, xdim, n, opinions, false);
+		}
+
+		/**
+		 * A decoder at the first delta, with or without the error signs' model
+		 * (MixedModels.extra).
+		 *
+		 * @param md       the rank table and coded bytes
+		 * @param previous the deltas of the channels decoded before this one
+		 * @param xdim     the row width
+		 * @param n        the number of deltas
+		 * @param opinions whether the contexts include the second opinions
+		 * @param extra    whether a channel with none before it gets the error signs' model
+		 */
+		MixedDecoder(MixedDeltas md, int[][] previous, int xdim, int n, boolean opinions, boolean extra)
+		{
+			models = new MixedModels(md.value.length, previous, xdim, n, opinions, extra);
 			dec    = (md.arriving != null) ? new ArithmeticMapper.RangeDecoder(md.arriving) : new ArithmeticMapper.RangeDecoder(md.coded);
 			value  = md.value;
 		}
