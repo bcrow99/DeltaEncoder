@@ -168,6 +168,70 @@ public class ViewerSupport
 			JOptionPane.showMessageDialog(parent, message, "Error", JOptionPane.ERROR_MESSAGE);
 	}
 
+	// Greys out a window's controls while it's busy (an Apply coding on a
+	// thread of its own), and gives them back after: its menus, and every
+	// control in the dialogs it owns (the sliders' and the like), with the
+	// busy cursor over the window. Only what was enabled is greyed out, and
+	// only that is enabled again, so a control disabled for its own reasons
+	// stays disabled.
+	public static void setBusy(JFrame frame, boolean busy)
+	{
+		JRootPane root     = frame.getRootPane();
+		String    key      = "ViewerSupport.busy";
+		Object    disabled = root.getClientProperty(key);
+		if(busy)
+		{
+			if(disabled != null) return;
+			java.util.List<Component> greyed = new java.util.ArrayList<>();
+			JMenuBar bar = frame.getJMenuBar();
+			if(bar != null)
+				for(int i = 0; i < bar.getMenuCount(); i++)
+					greyOut(bar.getMenu(i), greyed);
+			for(Window owned : frame.getOwnedWindows())
+				if(owned instanceof JDialog)
+					greyOutAll(((JDialog) owned).getContentPane(), greyed);
+			root.putClientProperty(key, greyed);
+			frame.setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+		}
+		else
+		{
+			if(disabled == null) return;
+			@SuppressWarnings("unchecked")
+			java.util.List<Component> greyed = (java.util.List<Component>) disabled;
+			for(Component c : greyed)
+				c.setEnabled(true);
+			root.putClientProperty(key, null);
+			frame.setCursor(Cursor.getDefaultCursor());
+		}
+	}
+
+	// Whether setBusy has greyed out a window's controls.
+	public static boolean isBusy(JFrame frame)
+	{
+		return frame.getRootPane().getClientProperty("ViewerSupport.busy") != null;
+	}
+
+	// Disables a control if it's enabled, noting it in greyed.
+	private static void greyOut(Component c, java.util.List<Component> greyed)
+	{
+		if(c == null || !c.isEnabled()) return;
+		c.setEnabled(false);
+		greyed.add(c);
+	}
+
+	// Disables a container's controls (all the way down), noting each in greyed.
+	private static void greyOutAll(Container container, java.util.List<Component> greyed)
+	{
+		for(Component c : container.getComponents())
+		{
+			if(c instanceof JLabel) continue;
+			if(c instanceof Container && ((Container) c).getComponentCount() > 0 && !(c instanceof JSpinner))
+				greyOutAll((Container) c, greyed);
+			else
+				greyOut(c, greyed);
+		}
+	}
+
 	// For a window that failed to open: exits if no other window is open.
 	public static void exitIfNoWindows()
 	{

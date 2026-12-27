@@ -295,6 +295,24 @@ public class GenericWriter2
 	 * The last Apply finished; Save needs it.
 	 */
 	boolean applied  = false;
+	/**
+	 * Apply is coding on its thread (the menus and the dialogs' controls
+	 * greyed out meanwhile: ViewerSupport.setBusy).
+	 */
+	boolean coding   = false;
+	/**
+	 * The settings changed while Apply was coding: it codes again when it's done.
+	 */
+	boolean apply_again = false;
+	/**
+	 * Apply's thread, while it's coding.
+	 */
+	Thread  apply_thread;
+	/**
+	 * Apply's runs so far, threaded or not: a threaded one's results count
+	 * only if no other run started after it.
+	 */
+	int     apply_runs  = 0;
 
 	/**
 	 * Opens the image named, or one chosen in a file dialog.
@@ -710,24 +728,111 @@ public class GenericWriter2
 
 	/**
 	 * Quantizes (the channels Save codes), then rebuilds the image for the
-	 * preview.
+	 * preview, on a thread of its own: the window stays drawn meanwhile, its
+	 * menus and the dialogs' controls greyed out and the title saying
+	 * "coding...", and when it's done the preview is redrawn and they're
+	 * given back. Called on the event thread. If it's coding already, it
+	 * codes again when that's done.
 	 */
 	void apply()
 	{
+		if(coding)
+		{
+			apply_again = true;
+			return;
+		}
+		String settings = settingsKey();
+		if(applied && settings.equals(applied_settings))
+			return;
+		int run = ++apply_runs;
+		applied      = false;
+		coding       = true;
+		coded_status = null;
+		view.setStatus(statusText());
+		ViewerSupport.setBusy(view.frame, true);
+		apply_thread = new Thread(() ->
+		{
+			boolean coded = codeNow();
+			SwingUtilities.invokeLater(() -> applyDone(coded, settings, run));
+		}, "Apply");
+		apply_thread.setDaemon(true);
+		apply_thread.start();
+	}
+
+	/**
+	 * Apply's end, on the event thread: the preview redrawn, the controls
+	 * given back, and Apply again if the settings changed meanwhile.
+	 *
+	 * @param coded    whether the coding worked
+	 * @param settings the settings it coded with
+	 * @param run      which of Apply's runs it was (apply_runs)
+	 */
+	private void applyDone(boolean coded, String settings, int run)
+	{
+		coding = false;
+		if(coded && run == apply_runs)
+		{
+			applied          = true;
+			applied_settings = settings;
+		}
+		redraw();
+		ViewerSupport.setBusy(view.frame, false);
+		if(apply_again)
+		{
+			apply_again = false;
+			apply();
+		}
+	}
+
+	/**
+	 * Apply on the calling thread, waiting for it (Save's, when the last
+	 * Apply is out of date): waits for a threaded Apply to finish first,
+	 * then codes if the settings changed, and redraws.
+	 */
+	void applyNow()
+	{
+		if(coding && apply_thread != null)
+		{
+			try
+			{
+				apply_thread.join();
+			}
+			catch(InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+				return;
+			}
+		}
+		apply_runs++;
 		String settings = settingsKey();
 		if(applied && settings.equals(applied_settings))
 			return;
 		applied = false;
+		if(codeNow())
+		{
+			applied          = true;
+			applied_settings = settings;
+		}
+		redraw();
+	}
+
+	/**
+	 * Apply's coding (applyImpl), its exceptions caught and printed.
+	 *
+	 * @return whether it worked
+	 */
+	private boolean codeNow()
+	{
 		try
 		{
 			applyImpl();
-			applied          = true;
-			applied_settings = settings;
+			return true;
 		}
 		catch(Exception e)
 		{
 			System.out.println("Apply: " + e);
 			e.printStackTrace();
+			return false;
 		}
 	}
 
@@ -846,7 +951,6 @@ public class GenericWriter2
 		System.out.println(String.format("Apply coded the image in %s: %,d bytes, compression rate %.4f",
 		                                 ViewerSupport.formatDuration(code_time), bytes, rate));
 		rebuilt = bgr;
-		redraw();
 	}
 
 	/**
@@ -1070,7 +1174,7 @@ public class GenericWriter2
 		 */
 		public void actionPerformed(ActionEvent event)
 		{
-			if(!applied) apply();
+			if(!applied) applyNow();
 			if(!applied) { ViewerSupport.showError(view.frame, "Nothing saved: the last Apply failed."); return; }
 			save();
 		}
@@ -1084,7 +1188,7 @@ public class GenericWriter2
 	void save()
 	{
 		if(parts[0].band.length != bandsUsed())
-			apply();
+			applyNow();
 		if(!applied || parts == null)
 		{
 			ViewerSupport.showError(view.frame, "Nothing saved: the last Apply failed.");

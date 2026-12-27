@@ -74,7 +74,16 @@ Camera and ISO sets the levels measured for the camera at the shot's ISO
 (SmoothMapper.levelsFor), from the PNG's text entries; so far the A7 IV's,
 from its IsoLadder and IsoLadder3 ladders, and the Galaxy S24 Ultra's main
 camera (f/1.7) and 5x telephoto (f/3.4) in MotionCam's DNGs, from its
-IsoLadder4 and IsoLadder5 ladders. The preview shows camera colours with their white
+IsoLadder4 and IsoLadder5 ladders. Demosaicer's 8-bit sRGB PNGs (--srgb8)
+have their own A7 IV table (LEVELS_BY_ISO_8BIT), measured on --srgb8 frames
+from the IsoLadder, IsoLadder3 and IsoLadder6 ladders; it wants more
+smoothing than the 16-bit one (at ISO 800, green 3:0 and colour 3:6, against
+1:2 and 2:3). Both tables also have rows for the A7 IV's lenses, found
+by the PNG's "Lens" entry: the FE 24-105mm F4 G OSS's (IsoLadder and
+IsoLadder6) and the Sigma 150-600mm's (IsoLadder3); a PNG from another lens,
+or without the entry, gets the camera's rows for any lens. The 8-bit table
+also has the Galaxy S24 Ultra's main camera and 5x telephoto (IsoLadder4 and
+IsoLadder5). The preview shows camera colours with their white
 balance, colour matrix and sRGB curve, from the PNG's text entries. The file
 starts with a prefix (DeepImage: 'D', the depth and the PNG's profile, gamma
 and text entries), then is the usual format; 8-bit images' files are
@@ -147,6 +156,15 @@ ridge penalty on it made a 14-bit image's files 5-10% bigger (8-bit ones
 0.07%). With both, a 14-bit image at Pixel Error 128 is 35% smaller than
 before, and lossless ones are smaller than GenericWriter's. GenericReader2
 still reads version 1.
+
+DeltaMapper.RowFit (the least-squares fit, which every LS coding uses) keeps
+its column sums product by product along the row, as the C does, so a row
+is added and dropped one product at a time; the windows' sums come from
+running sums along the row, and four points are solved side by side, each
+with exactly its own operations in their order: the same predictions, bit
+for bit, and on a 2048 x 2048 image in 4 or 8 bands GenericWriter2 codes
+about 25% faster. Its fit splits each row across the cores only when there
+are fewer bands than cores (with more, the bands already use them).
 
 The first channel of each part (G, or Y, or Co), which has no channel before
 it for the coding's cross model, mixes in a model of the errors' signs and
@@ -385,13 +403,17 @@ writes a 16-bit-per-channel PNG (linear values times 4), or 8 bits for
 --srgb8.
 
 Both readers also give how the shot was taken (Exif: the ISO, exposure
-time, f-number and focal lengths), and the PNGs carry it as text entries
-("ISO", "Exposure time", "F-number", "Focal length", "Focal length (35 mm
-film)"): GenericWriter sets its smoothing from the camera and ISO, and the
-f-number and focal length tell a phone's cameras apart. MotionCam writes a
+time, f-number, focal lengths, sensor and lens), and the PNGs carry it as
+text entries ("ISO", "Exposure time", "F-number", "Focal length", "Focal
+length (35 mm film)", "Sensor", "Lens"): GenericWriter sets its smoothing
+from the camera, sensor, lens and ISO. The lens (EXIF LensModel, which Sony
+writes) tells an interchangeable lens camera's lenses apart; "Sensor" names
+a phone's camera unit (its sensor and fixed lens, such as "main camera" or
+"5x telephoto"), found from its f-number and focal length (Exif.SENSORS),
+and for an older PNG without the entry the writers find it the same way. MotionCam writes a
 phone camera's focal length in 35 mm film terms as its focal length, and no
 35 mm figure; for the phones DngReader knows (so far the Galaxy S24 Ultra's
-four cameras, told apart by their f-numbers), both are put right, as the
+four cameras, told apart by their f-numbers: Exif.SENSORS), both are put right, as the
 phone's own camera app writes them, and the PNG's "DNG focal length" entry
 keeps the figure as written.
 
