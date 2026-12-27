@@ -94,7 +94,7 @@ public class DngReader implements MosaicMapper
     /**
      * How the shot was taken (ISO, exposure time, f-number, focal length; the
      * EXIF tags, in IFD0 or the EXIF directory). For a phone camera in
-     * {@link #LENSES}, the focal lengths are put right: MotionCam writes the
+     * {@link Exif#SENSORS}, the focal lengths are put right: MotionCam writes the
      * focal length in 35 mm film terms as the focal length, and no 35 mm
      * figure; here the focal length is the lens's own and the 35 mm figure
      * is filled in, as the phone's own camera app writes them.
@@ -102,19 +102,6 @@ public class DngReader implements MosaicMapper
     public final Exif exif;
     /** The focal length the file gives, when it was the 35 mm figure and exif has the lens's own (0 otherwise). */
     public final double focalLengthWritten;
-
-    /**
-     * Phone cameras' focal lengths, as the phones' own camera apps write
-     * them: the model (or the start of its model numbers), the f-number, the
-     * focal length (mm), and in 35 mm film terms (mm). On these phones each
-     * camera has an f-number of its own.
-     */
-    private static final Object[][] LENSES = {
-        // Galaxy S24 Ultra: ultra-wide, main, 3x and 5x telephoto
-        {"SM-S928", 2.2, 2.2, 13}, {"SM-S928", 1.7, 6.3, 23}, {"SM-S928", 2.4, 7.9, 69}, {"SM-S928", 3.4, 18.6, 115},
-        {"Galaxy S24 Ultra", 2.2, 2.2, 13}, {"Galaxy S24 Ultra", 1.7, 6.3, 23}, {"Galaxy S24 Ultra", 2.4, 7.9, 69},
-        {"Galaxy S24 Ultra", 3.4, 18.6, 115},
-    };
 
     // The 2 x 2 colour pattern: pattern[(y & 1) * 2 + (x & 1)] (a mosaic's; null for linear raw).
     private final ArwReader.CfaColor[] pattern;
@@ -423,7 +410,7 @@ public class DngReader implements MosaicMapper
         double focal35 = ifd0.value(41989, exif != null ? exif.value(41989, 0) : 0);
         if (focal35 <= 0 && focal > 0)
         {
-            for (Object[] lens : LENSES)
+            for (Object[] lens : Exif.SENSORS)
             {
                 double lensF = (Double) lens[1], lensFocal = (Double) lens[2];
                 int lens35 = (Integer) lens[3];
@@ -441,7 +428,11 @@ public class DngReader implements MosaicMapper
                 break;
             }
         }
-        b.exif = new Exif((int) iso, time, f, focal, (int) focal35);
+        String lens = ifd0.text(42036);   // LensModel
+        if (lens.length() == 0 && exif != null)
+            lens = exif.text(42036);
+        String sensor = Exif.sensorFor(b.model, f, focal);   // the phone's camera unit
+        b.exif = new Exif((int) iso, time, f, focal, (int) focal35, lens, sensor);
     }
 
     private static double[][] toMatrix(double[] v)

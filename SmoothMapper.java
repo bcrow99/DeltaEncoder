@@ -61,8 +61,10 @@ public class SmoothMapper
 	/**
 	 * Levels for deep images (the 16-bit path: camera colours at their own
 	 * precision, smoothed in the square-root domain), by camera and ISO,
-	 * measured on ISO ladders: for each camera (its model, and an f-number to
-	 * tell a phone's cameras apart, 0 for any), rows of {the highest ISO the
+	 * measured on ISO ladders: for each camera (its model; its sensor, a
+	 * phone's camera unit as Exif.SENSORS names it, "" for a camera whose
+	 * body is its one sensor; and its lens, as the PNG's "Lens" entry names
+	 * it, "" for any lens), rows of {the highest ISO the
 	 * row is for, G's bilateral and anisotropic levels, then G - R's and G -
 	 * B's (the same)}. Each row's highest ISO is halfway (geometrically)
 	 * to the next ladder step. The A7 IV's: its IsoLadder and IsoLadder3
@@ -71,10 +73,31 @@ public class SmoothMapper
 	 * rises. The Galaxy S24 Ultra's main camera (f/1.7) in MotionCam's DNGs
 	 * (SM-S928U): its IsoLadder4 ladder (camera colours from DngDemosaic;
 	 * three frames an ISO, under fluorescent light), the same way; and its
-	 * 5x telephoto (f/3.4), from its IsoLadder5 ladder, likewise.
+	 * 5x telephoto (f/3.4), from its IsoLadder5 ladder, likewise. The A7
+	 * IV's lenses apart, scored as LEVELS_BY_ISO_8BIT's are (in the
+	 * square-root domain, on Demosaicer's camera colours): the FE 24-105mm F4
+	 * G OSS's from IsoLadder and IsoLadder6 (at most 0.27 dB short of either's
+	 * best), the Sigma 150-600mm's from IsoLadder3 alone; the camera's rows
+	 * for any lens for others, and for PNGs that don't name their lens.
 	 */
 	private static final Object[][] LEVELS_BY_ISO = {
-		{"ILCE-7M4", 0.0, new int[][] {
+		{"ILCE-7M4", "", "FE 24-105mm F4 G OSS", new int[][] {
+			{141,   1, 0, 1, 0},
+			{283,   1, 0, 1, 0},
+			{566,   1, 1, 1, 0},
+			{1131,  1, 1, 2, 0},
+			{2263,  1, 2, 2, 2},
+			{4525,  2, 2, 2, 7},
+			{Integer.MAX_VALUE, 2, 3, 3, 9}}},
+		{"ILCE-7M4", "", "150-600mm F5-6.3 DG DN OS | Sports 021", new int[][] {
+			{141,   0, 1, 1, 0},
+			{283,   1, 1, 2, 0},
+			{566,   1, 2, 2, 2},
+			{1131,  1, 3, 2, 4},
+			{2263,  1, 3, 2, 6},
+			{4525,  2, 3, 2, 10},
+			{Integer.MAX_VALUE, 3, 3, 4, 10}}},
+		{"ILCE-7M4", "", "", new int[][] {
 			{141,   0, 1, 1, 0},
 			{283,   1, 1, 2, 0},
 			{566,   1, 1, 2, 1},
@@ -82,7 +105,7 @@ public class SmoothMapper
 			{2263,  2, 2, 2, 6},
 			{4525,  2, 3, 2, 10},
 			{Integer.MAX_VALUE, 2, 4, 3, 10}}},
-		{"SM-S928U", 1.7, new int[][] {
+		{"SM-S928U", "main camera", "", new int[][] {
 			{70,    1, 1, 2, 6},
 			{141,   1, 2, 2, 8},
 			{281,   1, 2, 3, 9},
@@ -90,7 +113,7 @@ public class SmoothMapper
 			{1125,  4, 2, 4, 10},
 			{2251,  4, 4, 4, 10},
 			{Integer.MAX_VALUE, 4, 5, 4, 10}}},
-		{"SM-S928U", 3.4, new int[][] {
+		{"SM-S928U", "5x telephoto", "", new int[][] {
 			{70,    1, 1, 2, 5},
 			{141,   1, 2, 2, 10},
 			{281,   2, 2, 4, 10},
@@ -98,6 +121,71 @@ public class SmoothMapper
 			{1127,  4, 4, 6, 10},
 			{2253,  4, 7, 6, 10},
 			{Integer.MAX_VALUE, 4, 10, 6, 10}}},
+	};
+
+	/**
+	 * Levels for 8-bit sRGB camera images (Demosaicer's --srgb8: the camera's
+	 * white balance, colour matrix and sRGB curve applied, rounded to 8
+	 * bits), laid out as LEVELS_BY_ISO. The colour matrix mixes the
+	 * channels' noise into the colour differences, so they want more
+	 * smoothing than the camera's own colours do. The A7 IV's: its
+	 * IsoLadder (53 mm, f/5.6), IsoLadder3 (150 mm, f/6.3) and IsoLadder6
+	 * (68 mm, f/4) ladders, converted with Demosaicer --srgb8; each ISO's
+	 * best-agreeing frame scored against its ladder's ISO 100 frames
+	 * averaged (aligned to it exactly, fitted to its brightness, what moved
+	 * between the frames left out), PSNR on G and on G - R and G - B; the
+	 * levels whose worst shortfall from any ladder's own best is least,
+	 * never falling as the ISO rises (at most 0.41 dB short of a ladder's
+	 * best). The A7 IV's lenses apart: the FE 24-105mm F4 G OSS's from
+	 * IsoLadder and IsoLadder6 (at most 0.31 dB short), the Sigma
+	 * 150-600mm's from IsoLadder3 alone; the camera's row for any lens (all
+	 * three ladders) for others, and for PNGs that don't name their lens.
+	 * The Galaxy S24 Ultra's main camera (f/1.7) and 5x telephoto (f/3.4) in
+	 * MotionCam's DNGs: its IsoLadder4 and IsoLadder5 ladders, the same way
+	 * (the ISO 50 frames the reference); their colour wants the strongest
+	 * levels from ISO 100 up, and G reaches the scored grid's top (6:8).
+	 */
+	private static final Object[][] LEVELS_BY_ISO_8BIT = {
+		{"ILCE-7M4", "", "FE 24-105mm F4 G OSS", new int[][] {
+			{141,   1, 0, 2, 0},
+			{283,   1, 1, 2, 0},
+			{566,   1, 1, 2, 2},
+			{1131,  2, 1, 3, 4},
+			{2263,  2, 2, 3, 9},
+			{4525,  2, 3, 4, 10},
+			{Integer.MAX_VALUE, 3, 4, 10, 10}}},
+		{"ILCE-7M4", "", "150-600mm F5-6.3 DG DN OS | Sports 021", new int[][] {
+			{141,   2, 0, 3, 0},
+			{283,   2, 0, 3, 3},
+			{566,   3, 0, 3, 5},
+			{1131,  4, 0, 3, 9},
+			{2263,  4, 3, 4, 10},
+			{4525,  4, 4, 10, 10},
+			{Integer.MAX_VALUE, 4, 7, 10, 10}}},
+		{"ILCE-7M4", "", "", new int[][] {
+			{141,   1, 0, 2, 0},
+			{283,   2, 0, 3, 0},
+			{566,   2, 0, 3, 3},
+			{1131,  3, 0, 3, 6},
+			{2263,  3, 1, 3, 9},
+			{4525,  3, 3, 5, 10},
+			{Integer.MAX_VALUE, 3, 5, 10, 10}}},
+		{"SM-S928U", "main camera", "", new int[][] {
+			{70,    3, 0, 5, 10},
+			{141,   4, 0, 10, 10},
+			{281,   4, 1, 10, 10},
+			{562,   4, 4, 10, 10},
+			{1125,  4, 8, 10, 10},
+			{2251,  6, 8, 10, 10},
+			{Integer.MAX_VALUE, 6, 8, 10, 10}}},
+		{"SM-S928U", "5x telephoto", "", new int[][] {
+			{70,    1, 2, 3, 10},
+			{141,   2, 3, 10, 10},
+			{281,   3, 6, 10, 10},
+			{562,   4, 8, 10, 10},
+			{1127,  6, 8, 10, 10},
+			{2253,  6, 8, 10, 10},
+			{Integer.MAX_VALUE, 6, 8, 10, 10}}},
 	};
 
 	/**
@@ -111,16 +199,109 @@ public class SmoothMapper
 	 */
 	static int[][] levelsFor(String model, double fNumber, int iso)
 	{
-		if(model == null || iso <= 0) return null;
-		for(Object[] camera : LEVELS_BY_ISO)
-		{
-			double f = (Double) camera[1];
-			if(!camera[0].equals(model.trim()) || (f != 0 && Math.abs(f - fNumber) > 0.05)) continue;
-			for(int[] row : (int[][]) camera[2])
-				if(iso <= row[0])
-					return new int[][] {{row[1], row[3], row[3]}, {row[2], row[4], row[4]}};
-		}
+		return levelsFor(model, fNumber, iso, 16);
+	}
+
+	/**
+	 * The levels for an image from a camera at an ISO, for any lens, its
+	 * camera unit (a phone's) found from its f-number: see
+	 * {@link #levelsFor(String, String, String, int, int)}.
+	 *
+	 * @param model   the camera model (a PNG's "Source" entry, such as ILCE-7M4)
+	 * @param fNumber the f-number (to tell a phone's cameras apart), 0 if unknown
+	 * @param iso     the ISO
+	 * @param depth   the image's bits per value (8 for an 8-bit sRGB PNG)
+	 * @return {bilateral levels, anisotropic levels}, each for G, G - R and G - B; or null
+	 */
+	static int[][] levelsFor(String model, double fNumber, int iso, int depth)
+	{
+		return levelsFor(model, Exif.sensorFor(model, fNumber, 0), "", iso, depth);
+	}
+
+	/**
+	 * The levels for an image from a camera, sensor and lens at an ISO: a
+	 * deep image's (depth over 8: LEVELS_BY_ISO), or an 8-bit sRGB one's
+	 * (LEVELS_BY_ISO_8BIT). The rows measured with that lens if there are
+	 * any, else the camera and sensor's for any lens; null if there are none
+	 * for that camera and sensor at that depth.
+	 *
+	 * @param model  the camera model (a PNG's "Source" entry, such as ILCE-7M4)
+	 * @param sensor a phone's camera unit (Exif.sensorOf), "" or null for none
+	 * @param lens   the lens (a PNG's "Lens" entry), "" or null if unknown
+	 * @param iso    the ISO
+	 * @param depth  the image's bits per value (8 for an 8-bit sRGB PNG)
+	 * @return {bilateral levels, anisotropic levels}, each for G, G - R and G - B; or null
+	 */
+	static int[][] levelsFor(String model, String sensor, String lens, int iso, int depth)
+	{
+		if(iso <= 0) return null;
+		Object[] camera = cameraFor(model, sensor, lens, depth);
+		if(camera == null) return null;
+		for(int[] row : (int[][]) camera[3])
+			if(iso <= row[0])
+				return new int[][] {{row[1], row[3], row[3]}, {row[2], row[4], row[4]}};
 		return null;
+	}
+
+	/**
+	 * What levelsFor's levels were measured for: the camera model, then ", "
+	 * and the sensor if it's a phone's camera unit, then ", " and the lens
+	 * if they're that lens's own; "" if there are none.
+	 *
+	 * @param model  the camera model (a PNG's "Source" entry)
+	 * @param sensor a phone's camera unit, "" or null for none
+	 * @param lens   the lens (a PNG's "Lens" entry), "" or null if unknown
+	 * @param depth  the image's bits per value
+	 * @return such as "ILCE-7M4, FE 24-105mm F4 G OSS", "SM-S928U, main camera", or "ILCE-7M4"
+	 */
+	static String levelsSource(String model, String sensor, String lens, int depth)
+	{
+		Object[] camera = cameraFor(model, sensor, lens, depth);
+		if(camera == null) return "";
+		String measured        = (String) camera[0];
+		String measured_sensor = (String) camera[1];
+		String measured_lens   = (String) camera[2];
+		if(measured_sensor.length() > 0)
+			measured = measured + ", " + measured_sensor;
+		if(measured_lens.length() > 0)
+			measured = measured + ", " + measured_lens;
+		return measured;
+	}
+
+	/**
+	 * The table's entry for a camera, sensor and lens at a depth: the lens's
+	 * own if there is one, else the camera and sensor's for any lens, else
+	 * null.
+	 */
+	private static Object[] cameraFor(String model, String sensor, String lens, int depth)
+	{
+		if(model == null) return null;
+		String name        = model.trim();
+		String sensor_name = "";
+		String lens_name   = "";
+		if(sensor != null)
+			sensor_name = sensor.trim();
+		if(lens != null)
+			lens_name = lens.trim();
+		Object[][] table = LEVELS_BY_ISO_8BIT;
+		if(depth > 8)
+			table = LEVELS_BY_ISO;
+		Object[] any_lens = null;
+		for(Object[] camera : table)
+		{
+			String  camera_lens  = (String) camera[2];
+			boolean same_camera  = camera[0].equals(name);
+			boolean same_sensor  = camera[1].equals(sensor_name);
+			if(!same_camera || !same_sensor) continue;
+			if(camera_lens.length() == 0)
+			{
+				if(any_lens == null)
+					any_lens = camera;
+			}
+			else if(lens_name.length() > 0 && camera_lens.equals(lens_name))
+				return camera;
+		}
+		return any_lens;
 	}
 
 	/** The bilateral filter's window radius (5 x 5). */

@@ -480,21 +480,32 @@ public class GenericWriter2
 			                                                new int[] {smooth_bilateral[c], smooth_anisotropic[c]}, on, two));
 			smooth_slider[2 * c] = two[0]; smooth_slider[2 * c + 1] = two[1];
 		}
-		// The levels measured for the camera at the shot's ISO (SmoothMapper.levelsFor),
-		// for a deep image whose PNG says which camera and ISO (ArwDemosaic's, DngDemosaic's).
+		// The levels measured for the camera and sensor (and its lens, if they were) at the shot's ISO (SmoothMapper.levelsFor),
+		// for a PNG that says which camera and ISO (ArwDemosaic's and DngDemosaic's 16-bit
+		// ones, and Demosaicer's 8-bit sRGB ones), from the table for its depth.
 		smooth_menu.addSeparator();
 		JMenuItem iso_item = new JMenuItem("Levels for the Camera and ISO");
-		int[][] levels = (deep == null) ? null
-		               : SmoothMapper.levelsFor(deep.text.get("Source"), Exif.fNumberOf(deep.text), Exif.isoOf(deep.text));
+		Map<String, String> camera = cameraText();
+		int camera_depth = 8;
+		if(deep != null)
+			camera_depth = deep.depth;
+		String  camera_sensor = Exif.sensorOf(camera);
+		String  camera_lens   = Exif.lensOf(camera);
+		int[][] levels        = SmoothMapper.levelsFor(camera.get("Source"), camera_sensor, camera_lens, Exif.isoOf(camera), camera_depth);
 		if(levels == null)
 		{
 			iso_item.setEnabled(false);
-			iso_item.setToolTipText(deep == null ? "For 16-bit camera PNGs (ArwDemosaic's, DngDemosaic's)"
-			                                     : "No levels measured for this camera (or the PNG doesn't give its ISO)");
+			if(camera.get("Source") == null)
+				iso_item.setToolTipText("For camera PNGs (Demosaicer's: 16-bit, or 8-bit sRGB)");
+			else
+				iso_item.setToolTipText("No levels measured for this camera at this depth (or the PNG doesn't give its ISO)");
 		}
 		else
 		{
-			iso_item.setText("Levels for " + deep.text.get("Source") + " at ISO " + Exif.isoOf(deep.text));
+			String measured = SmoothMapper.levelsSource(camera.get("Source"), camera_sensor, camera_lens, camera_depth);
+			iso_item.setText("Levels for " + measured + " at ISO " + Exif.isoOf(camera));
+			if(camera_lens.length() > 0 && !measured.endsWith(camera_lens))
+				iso_item.setToolTipText("Not measured with " + camera_lens + ": the camera's levels for any lens");
 			iso_item.addActionListener(e ->
 			{
 				setting_sliders = true;
@@ -568,6 +579,27 @@ public class GenericWriter2
 		view.setImage(original_image);
 		view.show();
 		SwingUtilities.invokeLater(this::apply);
+	}
+
+	/**
+	 * The camera's text entries, for the Smoothing levels: a deep image's,
+	 * or an 8-bit PNG's own (Demosaicer's 8-bit sRGB PNGs name the camera
+	 * and give the shot's EXIF too); empty for any other image.
+	 *
+	 * @return the entries
+	 */
+	Map<String, String> cameraText()
+	{
+		if(deep != null)
+			return deep.text;
+		try
+		{
+			return DeepImage.readText(filename);
+		}
+		catch(IOException e)
+		{
+			return new HashMap<>();
+		}
 	}
 
 	/**
@@ -1297,11 +1329,12 @@ public class GenericWriter2
 	 * @param differences whether the channels after the first are coded as their differences from it
 	 * @param shift       the contexts' shift (a deep image's: DeepImage.contextShift; 0 otherwise)
 	 * @param rebuilt     gets the channels as rebuilt (as coded)
+	 * @param parallel    whether the fit splits each row across the cores (when there are fewer bands than cores)
 	 * @return the coded band
 	 * @throws IOException never in practice (a byte stream)
 	 */
 	static byte[] codeBand(int[][] value, int[] given, int[] top, int xdim, int ydim, int near, int radius, boolean differences, int shift,
-	                       int[][] rebuilt) throws IOException
+	                       int[][] rebuilt, boolean parallel) throws IOException
 	{
 		int     count    = value.length;
 		int     n        = xdim * ydim;
@@ -1340,8 +1373,8 @@ public class GenericWriter2
 			{
 				if(y >= 1)
 				{
-					fit.moveTo(y, true);
-					fit.solveRow(y, true);
+					fit.moveTo(y, parallel);
+					fit.solveRow(y, parallel);
 				}
 				for(int x = 0; x < xdim; x++)
 				{
@@ -1403,11 +1436,12 @@ public class GenericWriter2
 	 * @param radius      the fit's window radius
 	 * @param differences whether the channels after the first were coded as their differences from it
 	 * @param shift       the contexts' shift
+	 * @param parallel    whether the fit splits each row across the cores (when there are fewer bands than cores)
 	 * @return the band's channels (with differences, those after the first plus top[0], as codeBand gives them)
 	 * @throws IOException if the bytes are short
 	 */
 	static int[][] decodeBand(DataInputStream in, int count, int[] given, int[] top, int xdim, int ydim, int near, int radius, boolean differences,
-	                          int shift) throws IOException
+	                          int shift, boolean parallel) throws IOException
 	{
 		int     n       = xdim * ydim;
 		int[][] rebuilt = new int[count][];
@@ -1435,8 +1469,8 @@ public class GenericWriter2
 			{
 				if(y >= 1)
 				{
-					fit.moveTo(y, true);
-					fit.solveRow(y, true);
+					fit.moveTo(y, parallel);
+					fit.solveRow(y, parallel);
 				}
 				for(int x = 0; x < xdim; x++)
 				{
@@ -1498,7 +1532,7 @@ public class GenericWriter2
 				ref = Arrays.copyOfRange(given, y0 * xdim, y1 * xdim);
 			try
 			{
-				part.band[b] = codeBand(band, ref, top, xdim, y1 - y0, near, radius, differences, shift, back);
+				part.band[b] = codeBand(band, ref, top, xdim, y1 - y0, near, radius, differences, shift, back, n < Runtime.getRuntime().availableProcessors());
 			}
 			catch(IOException e)
 			{
@@ -1539,7 +1573,8 @@ public class GenericWriter2
 				ref = Arrays.copyOfRange(given, y0 * xdim, y1 * xdim);
 			try
 			{
-				v = decodeBand(new DataInputStream(new ByteArrayInputStream(band[b])), count, ref, top, xdim, y1 - y0, near, radius, differences, shift);
+				v = decodeBand(new DataInputStream(new ByteArrayInputStream(band[b])), count, ref, top, xdim, y1 - y0, near, radius, differences, shift,
+				               n < Runtime.getRuntime().availableProcessors());
 			}
 			catch(IOException e)
 			{

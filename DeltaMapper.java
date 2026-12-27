@@ -4101,10 +4101,21 @@ public class DeltaMapper
 		 */
 		final int    points;
 		/**
-		 * Per column, the window rows' sums of products (r rows of products of
-		 * at most about 520 * 520: an int holds them for any radius up to 255).
+		 * The columns' sums: product t (of the pairs i &lt;= j of the
+		 * augmented vector) of column x's window at col[t * xdim + x], so a
+		 * row is added or dropped one product at a time along the row.
 		 */
 		final int[]  col;
+		/**
+		 * The points' window sums, product t of point p at wsum[t * stride + p]
+		 * (stride: points and a batch of LANES spare, which the last batch's
+		 * unused lanes read).
+		 */
+		final long[] wsum;
+		/**
+		 * wsum's row length.
+		 */
+		final int    stride;
 		/**
 		 * Each solved pixel's solution (n each), and whether its fit could be
 		 * solved: two sets, row y's in set y &amp; 1, so that a decoder can solve
@@ -4116,9 +4127,9 @@ public class DeltaMapper
 		 */
 		final boolean[][] valid;
 		/**
-		 * The features of the pixel being predicted.
+		 * predict's augmented vector.
 		 */
-		final long[] z;
+		final int[]  z;
 		/**
 		 * The row whose window the columns hold (-1 for none yet).
 		 */
@@ -4145,11 +4156,42 @@ public class DeltaMapper
 			nt     = m * (m + 1) / 2;
 			n      = nf + 1;
 			points = Math.max(0, (xdim - 2 + every - 1) / every);
-			col    = new int[xdim * nt];
+			col    = new int[nt * xdim];
+			stride = points + LANES;
+			wsum   = new long[nt * stride];
 			coef   = new double[2][points * n];
 			valid  = new boolean[2][points];
-			z      = new long[m];
+			z      = new int[m];
 		}
+
+		/**
+		 * moveTo's and solveRow's tasks' working arrays, kept from row to row
+		 * (made when first needed: works).
+		 */
+		private Work[] works = new Work[0];
+
+		/**
+		 * The working arrays of tasks 0 to tasks - 1 (each task its own).
+		 *
+		 * @param tasks the number of tasks
+		 * @return their arrays
+		 */
+		private Work[] works(int tasks)
+		{
+			if(works.length < tasks)
+			{
+				Work[] more = Arrays.copyOf(works, tasks);
+				for(int t = works.length; t < tasks; t++)
+					more[t] = new Work();
+				works = more;
+			}
+			return works;
+		}
+
+		/**
+		 * How many points a lane solve does at a time (solveLanes).
+		 */
+		static final int LANES = 4;
 
 		/**
 		 * One task's working arrays.
@@ -4161,29 +4203,46 @@ public class DeltaMapper
 			 */
 			Work() {}
 			/**
-			 * An augmented vector, and its products.
+			 * The features of the row added and the row dropped, feature i of
+			 * column c0 + x at i * width + x (made as wide as the task's columns).
 			 */
-			final long[] zw = new long[m];
+			int[] fa = new int[0], fd = new int[0];
 			/**
-			 * The products of one pixel.
+			 * An augmented vector (featureRows' edges).
 			 */
-			final int[]  p  = new int[nt];
+			final int[] zz = new int[m];
 			/**
-			 * addColumns' augmented vectors of the row it adds and the row it drops.
+			 * solvePoints' running sums of a product's columns along the row.
 			 */
-			final int[]  za = new int[m], zd = new int[m];
+			final long[] pre = new long[xdim + 1];
 			/**
-			 * A window's sums.
+			 * The lane solves' arrays, a lane per point innermost: the normal
+			 * equations' matrix (n by n), their right-hand side, D of
+			 * L D L^T, and the coefficients.
 			 */
-			final long[] win = new long[nt];
+			final double[] a = new double[n * n * LANES], b = new double[n * LANES], dg = new double[n * LANES], c = new double[n * LANES];
 			/**
-			 * The normal equations' matrix.
+			 * Each lane's pivot, and a scratch value.
 			 */
-			final double[][] a = new double[n][n];
+			final double[] s = new double[LANES], t = new double[LANES];
 			/**
-			 * Their right-hand side, and D of L D L^T.
+			 * Whether each lane's point can't be solved.
 			 */
-			final double[] b = new double[n], dg = new double[n];
+			final boolean[] bad = new boolean[LANES];
+
+			/**
+			 * Makes fa and fd at least m by width.
+			 *
+			 * @param width the columns
+			 */
+			void ensure(int width)
+			{
+				if(fa.length < m * width)
+				{
+					fa = new int[m * width];
+					fd = new int[m * width];
+				}
+			}
 		}
 
 		/**
@@ -4201,64 +4260,96 @@ public class DeltaMapper
 		}
 
 		/**
-		 * Sets zz to the features of pixel (y, x), 1, and its value.
+		 * The features of row y's columns c0 to c1 - 1 (and 1 and the value),
+		 * feature i of column x at out[i * (c1 - c0) + x - c0]: features'
+		 * values; inside the image (row 2 on, columns 2 to xdim - 3) copied
+		 * from the rows they come from.
 		 *
-		 * @param y  the row
-		 * @param x  the column
-		 * @param zz where they go
+		 * @param y   the row
+		 * @param c0  the first column
+		 * @param c1  the column after the last
+		 * @param out gets them
+		 * @param zz  an augmented vector, for the edges
 		 */
-		private void features(int y, int x, long[] zz)
+		private void featureRows(int y, int c0, int c1, int[] out, int[] zz)
 		{
-			zz[0] = at(y, x - 1);      // W
-			zz[1] = at(y - 1, x);      // N
-			zz[2] = at(y - 1, x - 1);  // NW
-			zz[3] = at(y - 1, x + 1);  // NE
-			zz[4] = at(y, x - 2);      // WW
-			zz[5] = at(y - 2, x + 1);  // NNE
+			int width = c1 - c0;
+			int i0    = c1;
+			int i1    = c1;
+			if(y >= 2)
+			{
+				i0 = Math.max(c0, 2);
+				i1 = Math.min(c1, xdim - 2);
+				if(i0 > i1)
+				{
+					i0 = c1;
+					i1 = c1;
+				}
+			}
+			for(int x = c0; x < c1; x++)
+			{
+				if(x == i0)
+					x = i1;
+				if(x >= c1)
+					break;
+				features(y, x, zz);
+				for(int i = 0; i < m; i++)
+					out[i * width + x - c0] = zz[i];
+			}
+			if(i0 >= i1)
+				return;
+			int k   = y * xdim;
+			int up  = k - xdim;
+			int up2 = up - xdim;
+			int len = i1 - i0;
+			int o   = i0 - c0;
+			System.arraycopy(v, k - 1 + i0, out, o, len);                   // W
+			System.arraycopy(v, up + i0, out, width + o, len);              // N
+			System.arraycopy(v, up - 1 + i0, out, 2 * width + o, len);      // NW
+			System.arraycopy(v, up + 1 + i0, out, 3 * width + o, len);      // NE
+			System.arraycopy(v, k - 2 + i0, out, 4 * width + o, len);       // WW
+			System.arraycopy(v, up2 + 1 + i0, out, 5 * width + o, len);     // NNE
 			if(ref != null)
 			{
-				int k = y * xdim + x;
-				zz[6] = ref[k]; zz[7] = ref[k - 1]; zz[8] = ref[k - xdim];
+				System.arraycopy(ref, k + i0, out, 6 * width + o, len);
+				System.arraycopy(ref, k - 1 + i0, out, 7 * width + o, len);
+				System.arraycopy(ref, up + i0, out, 8 * width + o, len);
 			}
-			zz[nf] = 1;
-			zz[nf + 1] = v[y * xdim + x];
-		}
-
-		/**
-		 * Pixel (y, x)'s products into w.p.
-		 *
-		 * @param y the row
-		 * @param x the column
-		 * @param w the task's arrays
-		 */
-		private void products(int y, int x, Work w)
-		{
-			long[] zz = w.zw;
-			features(y, x, zz);
-			int t = 0;
-			for(int i = 0; i < m; i++)
-			{
-				long zi = zz[i];
-				for(int j = i; j < m; j++) w.p[t++] = (int) (zi * zz[j]);
-			}
+			Arrays.fill(out, nf * width + o, nf * width + o + len, 1);
+			System.arraycopy(v, k + i0, out, (nf + 1) * width + o, len);
 		}
 
 		/**
 		 * Sets up the window as if the rows before y0 had been gone through
 		 * (for a band of rows the encoder fits on its own).
 		 *
-		 * @param y0 the first row predicted
+		 * @param y0 the first row to fit
 		 */
 		void start(int y0)
 		{
 			Arrays.fill(col, 0);
-			Work w = new Work();
-			for(int ty = Math.max(1, y0 - r); ty <= y0 - 1; ty++)
-				for(int tx = 1; tx < xdim - 1; tx++)
+			if(xdim > 2)
+			{
+				Work w     = works(1)[0];
+				int  c0    = 1;
+				int  c1    = xdim - 1;
+				int  width = c1 - c0;
+				w.ensure(width);
+				for(int ty = Math.max(1, y0 - r); ty <= y0 - 1; ty++)
 				{
-					products(ty, tx, w);
-					for(int t = 0, c = tx * nt; t < nt; t++) col[c + t] += w.p[t];
+					featureRows(ty, c0, c1, w.fa, w.zz);
+					int t = 0;
+					for(int i = 0; i < m; i++)
+						for(int j = i; j < m; j++, t++)
+						{
+							int ci = t * xdim;
+							int ai = i * width - c0;
+							int aj = j * width - c0;
+							for(int x = c0; x < c1; x++)
+								col[ci + x] += w.fa[ai + x] * w.fa[aj + x];
+						}
 				}
+			}
 			row = y0;
 		}
 
@@ -4277,7 +4368,8 @@ public class DeltaMapper
 			if(y - 1 >= 1 && xdim > 2)
 			{
 				int tasks = parallel ? tasks(xdim - 2, 128) : 1;
-				runTasks(tasks, t -> addColumns(y, 1 + (int) ((long) t * (xdim - 2) / tasks), 1 + (int) ((long) (t + 1) * (xdim - 2) / tasks), new Work()));
+				Work[] w = works(tasks);
+				runTasks(tasks, t -> addColumns(y, 1 + (int) ((long) t * (xdim - 2) / tasks), 1 + (int) ((long) (t + 1) * (xdim - 2) / tasks), w[t]));
 			}
 			row = y;
 		}
@@ -4296,30 +4388,30 @@ public class DeltaMapper
 		void addColumns(int y, int c0, int c1, Work w)
 		{
 			int add = y - 1, drop = y - 1 - r;
-			if(add < 1) return;
-			int[] za = w.za, zd = w.zd;
-			// Each column gains the added pixel's products and loses the dropped
-			// one's, in one pass (the sums are ints, so the same in any order).
-			for(int tx = c0; tx < c1; tx++)
-			{
-				int t = tx * nt;
-				features(add, tx, za);
-				if(drop >= 1)
+			if(add < 1 || c0 >= c1) return;
+			int width = c1 - c0;
+			w.ensure(width);
+			int[] fa = w.fa, fd = w.fd;
+			// Each column gains the added row's products and loses the dropped
+			// row's, a product at a time along the row (the sums are ints, so
+			// the same in any order).
+			featureRows(add, c0, c1, fa, w.zz);
+			if(drop >= 1)
+				featureRows(drop, c0, c1, fd, w.zz);
+			int t = 0;
+			for(int i = 0; i < m; i++)
+				for(int j = i; j < m; j++, t++)
 				{
-					features(drop, tx, zd);
-					for(int i = 0; i < m; i++)
-					{
-						int ai = za[i], di = zd[i];
-						for(int j = i; j < m; j++, t++) col[t] += ai * za[j] - di * zd[j];
-					}
+					int ci = t * xdim;
+					int ai = i * width - c0;
+					int aj = j * width - c0;
+					if(drop >= 1)
+						for(int x = c0; x < c1; x++)
+							col[ci + x] += fa[ai + x] * fa[aj + x] - fd[ai + x] * fd[aj + x];
+					else
+						for(int x = c0; x < c1; x++)
+							col[ci + x] += fa[ai + x] * fa[aj + x];
 				}
-				else
-					for(int i = 0; i < m; i++)
-					{
-						int ai = za[i];
-						for(int j = i; j < m; j++, t++) col[t] += ai * za[j];
-					}
-			}
 		}
 
 		/**
@@ -4368,7 +4460,8 @@ public class DeltaMapper
 		{
 			if(points == 0) return;
 			int tasks = parallel ? tasks(points, 32) : 1;
-			runTasks(tasks, t -> solvePoints(y, (int) ((long) t * points / tasks), (int) ((long) (t + 1) * points / tasks), new Work()));
+			Work[] w = works(tasks);
+			runTasks(tasks, t -> solvePoints(y, (int) ((long) t * points / tasks), (int) ((long) (t + 1) * points / tasks), w[t]));
 		}
 
 		/**
@@ -4385,81 +4478,136 @@ public class DeltaMapper
 		{
 			double[]  coef  = this.coef[y & 1];
 			boolean[] valid = this.valid[y & 1];
-			int lo = 0, hi = -1;   // the columns in w.win
-			for(int p = p0; p < p1; p++)
+			if(p0 >= p1) return;
+			// Each product's window sums: the running sums of its columns along
+			// the row (pre[x + 1], columns 1 to x), then each point's window
+			// (columns lo to hi) as pre[hi + 1] - pre[lo] (exact integers, so
+			// the same sums).
+			long[] pre = w.pre;
+			int    c0  = Math.max(1, 1 + p0 * every - r);
+			int    c1  = Math.min(xdim - 2, 1 + (p1 - 1) * every + r);
+			for(int t = 0; t < nt; t++)
 			{
-				int x = 1 + p * every;
-				int nlo = Math.max(1, x - r), nhi = Math.min(xdim - 2, x + r);
-				if(p == p0)
+				int  ct  = t * xdim;
+				int  ot  = t * stride;
+				long sum = 0;
+				pre[c0] = 0;
+				for(int x = c0; x <= c1; x++)
 				{
-					Arrays.fill(w.win, 0);
-					for(int c = nlo; c <= nhi; c++) for(int s = 0, o = c * nt; s < nt; s++) w.win[s] += col[o + s];
+					sum        += col[ct + x];
+					pre[x + 1]  = sum;
 				}
-				else
+				for(int p = p0; p < p1; p++)
 				{
-					for(int c = lo; c < nlo; c++)  for(int s = 0, o = c * nt; s < nt; s++) w.win[s] -= col[o + s];
-					for(int c = hi + 1; c <= nhi; c++) for(int s = 0, o = c * nt; s < nt; s++) w.win[s] += col[o + s];
+					int x  = 1 + p * every;
+					int lo = Math.max(1, x - r);
+					int hi = Math.min(xdim - 2, x + r);
+					wsum[ot + p] = pre[hi + 1] - pre[lo];
 				}
-				lo = nlo; hi = nhi;
-				valid[p] = solve(w, p, coef);
 			}
+			for(int first = p0; first < p1; first += LANES)
+				solveLanes(w, first, Math.min(LANES, p1 - first), coef, valid);
 		}
 
 		/**
-		 * Solves the fit for w.win into solved pixel p's coefficients.
+		 * The fits at points first to first + lanes - 1 from their window
+		 * sums (wsum), into coef, LANES at a time side by side (a lane per
+		 * point, innermost, so the loops over the lanes can be done as
+		 * vectors): each lane does a point's solve, the normal equations
+		 * (ridge 1 on the diagonal) by L D L^T, with exactly the same
+		 * operations in the same order, so each point's coefficients are the
+		 * same as solving it alone. A point is valid if its window had at
+		 * least 2 n pixels and no pivot was below 1e-9; a lane that isn't
+		 * carries on with meaningless values, which are dropped (as are the
+		 * lanes past the last point's, which read wsum's spare).
 		 *
-		 * @param w    the task's arrays (w.win the window's sums)
-		 * @param p    the solved pixel
-		 * @param coef the set of solutions it goes in
-		 * @return whether it was solved
+		 * @param w     the task's arrays
+		 * @param first the first point
+		 * @param lanes the number of points (at most LANES)
+		 * @param coef  gets the points' coefficients
+		 * @param valid gets whether each point was solved
 		 */
-		private boolean solve(Work w, int p, double[] coef)
+		private void solveLanes(Work w, int first, int lanes, double[] coef, boolean[] valid)
 		{
-			long[] win = w.win;
-			double[][] a = w.a;
-			double[] b = w.b, dg = w.dg;
+			final int L = LANES;
+			double[]  a = w.a, b = w.b, dg = w.dg, c = w.c, s = w.s, u = w.t;
+			boolean[] bad = w.bad;
 			// Products of (i, j), i <= j < m: index i * m - i * (i - 1) / 2 + (j - i).
-			long count = win[nf * m - nf * (nf - 1) / 2];
-			if(count < 2 * n) return false;
-			// The normal equations' lower triangle (ridge 1 on the diagonal), then
-			// L D L^T: L unit lower triangular (in a's lower triangle), D in dg.
+			int counted = (nf * m - nf * (nf - 1) / 2) * stride + first;
+			for(int l = 0; l < L; l++)
+				bad[l] = l >= lanes || wsum[counted + l] < 2 * n;
 			for(int i = 0; i < n; i++)
 			{
 				int base = i * m - i * (i - 1) / 2;
-				for(int j = i; j < n; j++) a[j][i] = (double) win[base + j - i];
-				b[i] = (double) win[base + m - 1 - i];
-				a[i][i] += 1.0;
+				for(int j = i; j < n; j++)
+				{
+					int src = (base + j - i) * stride + first;
+					int dst = (j * n + i) * L;
+					for(int l = 0; l < L; l++)
+						a[dst + l] = (double) wsum[src + l];
+				}
+				int src = (base + m - 1 - i) * stride + first;
+				for(int l = 0; l < L; l++)
+					b[i * L + l] = (double) wsum[src + l];
+				for(int l = 0; l < L; l++)
+					a[(i * n + i) * L + l] += 1.0;
 			}
 			for(int j = 0; j < n; j++)
 			{
-				double[] aj = a[j];
-				double s = aj[j];
-				for(int q = 0; q < j; q++) s -= aj[q] * aj[q] * dg[q];
-				if(s < 1e-9) return false;
-				dg[j] = s;
+				int aj = j * n * L;
+				for(int l = 0; l < L; l++)
+					s[l] = a[aj + j * L + l];
+				for(int q = 0; q < j; q++)
+					for(int l = 0; l < L; l++)
+						s[l] -= a[aj + q * L + l] * a[aj + q * L + l] * dg[q * L + l];
+				for(int l = 0; l < L; l++)
+				{
+					if(s[l] < 1e-9)
+						bad[l] = true;
+					dg[j * L + l] = s[l];
+				}
 				for(int i = j + 1; i < n; i++)
 				{
-					double[] ai = a[i];
-					double t = ai[j];
-					for(int q = 0; q < j; q++) t -= ai[q] * aj[q] * dg[q];
-					ai[j] = t / s;
+					int ai = i * n * L;
+					for(int l = 0; l < L; l++)
+						u[l] = a[ai + j * L + l];
+					for(int q = 0; q < j; q++)
+						for(int l = 0; l < L; l++)
+							u[l] -= a[ai + q * L + l] * a[aj + q * L + l] * dg[q * L + l];
+					for(int l = 0; l < L; l++)
+						a[ai + j * L + l] = u[l] / s[l];
 				}
 			}
-			int o = p * n;
 			for(int i = 0; i < n; i++)
 			{
-				double s = b[i];
-				for(int q = 0; q < i; q++) s -= a[i][q] * coef[o + q];
-				coef[o + i] = s;
+				for(int l = 0; l < L; l++)
+					s[l] = b[i * L + l];
+				for(int q = 0; q < i; q++)
+					for(int l = 0; l < L; l++)
+						s[l] -= a[(i * n + q) * L + l] * c[q * L + l];
+				for(int l = 0; l < L; l++)
+					c[i * L + l] = s[l];
 			}
-			for(int i = 0; i < n; i++) coef[o + i] /= dg[i];
+			for(int i = 0; i < n; i++)
+				for(int l = 0; l < L; l++)
+					c[i * L + l] /= dg[i * L + l];
 			for(int i = n - 1; i >= 0; i--)
 			{
-				double s = coef[o + i];
-				for(int q = i + 1; q < n; q++) s -= a[q][i] * coef[o + q];
-				coef[o + i] = s;
+				for(int l = 0; l < L; l++)
+					s[l] = c[i * L + l];
+				for(int q = i + 1; q < n; q++)
+					for(int l = 0; l < L; l++)
+						s[l] -= a[(q * n + i) * L + l] * c[q * L + l];
+				for(int l = 0; l < L; l++)
+					c[i * L + l] = s[l];
 			}
-			return true;
+			for(int l = 0; l < lanes; l++)
+			{
+				valid[first + l] = !bad[l];
+				if(!bad[l])
+					for(int i = 0; i < n; i++)
+						coef[(first + l) * n + i] = c[i * L + l];
+			}
 		}
 
 		/**
@@ -4472,6 +4620,8 @@ public class DeltaMapper
 		 */
 		int predict(int y, int x)
 		{
+			if(y >= 2 && x >= 2 && x <= xdim - 3)
+				return predictInterior(y, x);
 			int p  = (x - 1) / every;
 			int pa = at(y, x - 1), pb = at(y - 1, x), pc = at(y - 1, x - 1), pd = at(y - 1, x + 1);
 			if(!valid[y & 1][p]) { wide = pa; return pa; }
@@ -4480,8 +4630,64 @@ public class DeltaMapper
 			double s = 0;
 			for(int i = 0, o = p * n; i < n; i++) s += coef[o + i] * z[i];
 			// The clamp is over all 8 neighbours, the two not fitted (NN, NEE) too.
-			int ww = (int) z[4], nne = (int) z[5], nn = at(y - 2, x), nee = at(y - 1, x + 2);
+			int ww = z[4], nne = z[5], nn = at(y - 2, x), nee = at(y - 1, x + 2);
 			int lo = Math.min(Math.min(pa, pb), Math.min(pc, pd)), hi = Math.max(Math.max(pa, pb), Math.max(pc, pd));
+			lo = Math.min(Math.min(lo, ww), Math.min(Math.min(nne, nn), nee));
+			hi = Math.max(Math.max(hi, ww), Math.max(Math.max(nne, nn), nee));
+			double w = Math.max(lo - 2, Math.min(hi + 2, s));
+			wide = (int) Math.floor(w + 0.5);
+			return wide;
+		}
+
+		/**
+		 * predict inside the image (row 2 on, columns 2 to xdim - 3), where no
+		 * neighbour needs clamping: the same prediction, the neighbours read
+		 * directly.
+		 *
+		 * @param y the row
+		 * @param x the column
+		 * @return the prediction
+		 */
+		private int predictInterior(int y, int x)
+		{
+			int k   = y * xdim + x;
+			int up  = k - xdim;
+			int up2 = up - xdim;
+			int p   = (x - 1) / every;
+			int pa  = v[k - 1];
+			int pb  = v[up];
+			int pc  = v[up - 1];
+			int pd  = v[up + 1];
+			if(!valid[y & 1][p])
+			{
+				wide = pa;
+				return pa;
+			}
+			int ww  = v[k - 2];
+			int nne = v[up2 + 1];
+			int[] zz = z;
+			zz[0] = pa;
+			zz[1] = pb;
+			zz[2] = pc;
+			zz[3] = pd;
+			zz[4] = ww;
+			zz[5] = nne;
+			if(ref != null)
+			{
+				zz[6] = ref[k];
+				zz[7] = ref[k - 1];
+				zz[8] = ref[up];
+			}
+			zz[nf] = 1;
+			double[] coef = this.coef[y & 1];
+			double   s    = 0;
+			for(int i = 0, o = p * n; i < n; i++)
+				s += coef[o + i] * zz[i];
+			// The clamp is over all 8 neighbours, the two not fitted (NN, NEE) too.
+			int nn  = v[up2];
+			int nee = v[up + 2];
+			int lo  = Math.min(Math.min(pa, pb), Math.min(pc, pd));
+			int hi  = Math.max(Math.max(pa, pb), Math.max(pc, pd));
 			lo = Math.min(Math.min(lo, ww), Math.min(Math.min(nne, nn), nee));
 			hi = Math.max(Math.max(hi, ww), Math.max(Math.max(nne, nn), nee));
 			double w = Math.max(lo - 2, Math.min(hi + 2, s));

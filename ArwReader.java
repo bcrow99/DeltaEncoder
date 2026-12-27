@@ -329,7 +329,7 @@ public class ArwReader implements MosaicMapper
         return (bytes[at] & 0xff) | (bytes[at + 1] & 0xff) << 8 | (bytes[at + 2] & 0xff) << 16 | (bytes[at + 3] & 0xff) << 24;
     }
 
-    /** How the shot was taken: the EXIF directory's ISO, exposure time, f-number and focal lengths. */
+    /** How the shot was taken: the EXIF directory's ISO, exposure time, f-number, focal lengths and lens (LensModel). */
     private static Exif exif(ByteBuffer file, Ifd ifd0)
     {
         int at = ifd0.value(34665, 0);   // ExifIFD
@@ -338,7 +338,8 @@ public class ArwReader implements MosaicMapper
         Ifd exif = new Ifd(file, at);
         long[] f = exif.rational(33437), focal = exif.rational(37386);
         return new Exif(exif.value(34855, 0), exif.rational(33434),
-                f != null ? (double) f[0] / f[1] : 0, focal != null ? (double) focal[0] / focal[1] : 0, exif.value(41989, 0));
+                f != null ? (double) f[0] / f[1] : 0, focal != null ? (double) focal[0] / focal[1] : 0, exif.value(41989, 0),
+                exif.text(42036));   // LensModel
     }
 
     // ------------------------------------------------------- white balance

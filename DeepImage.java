@@ -103,25 +103,17 @@ public class DeepImage
     public static DeepImage read(String path) throws IOException
     {
         byte[] file = Files.readAllBytes(new File(path).toPath());
-        Map<String, String> text = new LinkedHashMap<>();
+        Map<String, String> text = pngText(file);
         byte[] icc = null;
         boolean linear = false;
-        // The chunks before the pixels: text entries, the profile, the gamma.
+        // The chunks before the pixels: the profile, the gamma (the text entries: pngText).
         ByteBuffer b = ByteBuffer.wrap(file);
         for (int at = 8; at + 8 <= file.length; )
         {
             int length = b.getInt(at);
             String type = new String(file, at + 4, 4, "ISO-8859-1");
             int data = at + 8;
-            if (type.equals("tEXt"))
-            {
-                int zero = data;
-                while (file[zero] != 0)
-                    zero++;
-                text.put(new String(file, data, zero - data, "ISO-8859-1"),
-                         new String(file, zero + 1, data + length - zero - 1, "ISO-8859-1"));
-            }
-            else if (type.equals("iCCP"))
+            if (type.equals("iCCP"))
             {
                 int zero = data;
                 while (file[zero] != 0)
@@ -157,6 +149,56 @@ public class DeepImage
                 for (int i = 0; i < channel.length; i++)
                     channel[i] >>= unused;
         return new DeepImage(w, h, 16 - unused, rgb, text, icc, linear, PREFIX_VERSION);
+    }
+
+    /**
+     * A PNG's text entries (its tEXt chunks), whatever its depth: an 8-bit
+     * camera PNG (Demosaicer's --srgb8) names its camera and gives the
+     * shot's EXIF as a 16-bit one does. Empty for a file that isn't a PNG.
+     *
+     * @param path the file
+     * @return the entries, in the file's order
+     * @throws IOException if it can't be read
+     */
+    public static Map<String, String> readText(String path) throws IOException
+    {
+        return pngText(Files.readAllBytes(new File(path).toPath()));
+    }
+
+    /**
+     * The tEXt chunks of a PNG's bytes (read's and readText's).
+     *
+     * @param file the PNG's bytes
+     * @return the entries, in the file's order; empty if file isn't a PNG
+     * @throws IOException never in practice (ISO-8859-1 is always there)
+     */
+    private static Map<String, String> pngText(byte[] file) throws IOException
+    {
+        Map<String, String> text = new LinkedHashMap<>();
+        if (file.length < 8 || (file[0] & 0xff) != 0x89 || file[1] != 'P' || file[2] != 'N' || file[3] != 'G')
+            return text;
+        ByteBuffer b = ByteBuffer.wrap(file);
+        for (int at = 8; at + 8 <= file.length; )
+        {
+            int length = b.getInt(at);
+            String type = new String(file, at + 4, 4, "ISO-8859-1");
+            int data = at + 8;
+            if (length < 0 || data + length > file.length)
+                break;
+            if (type.equals("tEXt"))
+            {
+                int zero = data;
+                while (zero < data + length && file[zero] != 0)
+                    zero++;
+                if (zero < data + length)
+                    text.put(new String(file, data, zero - data, "ISO-8859-1"),
+                             new String(file, zero + 1, data + length - zero - 1, "ISO-8859-1"));
+            }
+            else if (type.equals("IDAT") || type.equals("IEND"))
+                break;
+            at = data + length + 4;
+        }
+        return text;
     }
 
     private static byte[] inflate(byte[] data, int offset, int length) throws IOException

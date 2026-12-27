@@ -473,21 +473,32 @@ public class GenericWriter
 			                                                new int[] {smooth_bilateral[c], smooth_anisotropic[c]}, on, two));
 			smooth_slider[2 * c] = two[0]; smooth_slider[2 * c + 1] = two[1];
 		}
-		// The levels measured for the camera at the shot's ISO (SmoothMapper.levelsFor),
-		// for a deep image whose PNG says which camera and ISO (ArwDemosaic's, DngDemosaic's).
+		// The levels measured for the camera and sensor (and its lens, if they were) at the shot's ISO (SmoothMapper.levelsFor),
+		// for a PNG that says which camera and ISO (ArwDemosaic's and DngDemosaic's 16-bit
+		// ones, and Demosaicer's 8-bit sRGB ones), from the table for its depth.
 		smooth_menu.addSeparator();
 		JMenuItem iso_item = new JMenuItem("Levels for the Camera and ISO");
-		int[][] levels = (deep == null) ? null
-		               : SmoothMapper.levelsFor(deep.text.get("Source"), Exif.fNumberOf(deep.text), Exif.isoOf(deep.text));
+		Map<String, String> camera = cameraText();
+		int camera_depth = 8;
+		if(deep != null)
+			camera_depth = deep.depth;
+		String  camera_sensor = Exif.sensorOf(camera);
+		String  camera_lens   = Exif.lensOf(camera);
+		int[][] levels        = SmoothMapper.levelsFor(camera.get("Source"), camera_sensor, camera_lens, Exif.isoOf(camera), camera_depth);
 		if(levels == null)
 		{
 			iso_item.setEnabled(false);
-			iso_item.setToolTipText(deep == null ? "For 16-bit camera PNGs (ArwDemosaic's, DngDemosaic's)"
-			                                     : "No levels measured for this camera (or the PNG doesn't give its ISO)");
+			if(camera.get("Source") == null)
+				iso_item.setToolTipText("For camera PNGs (Demosaicer's: 16-bit, or 8-bit sRGB)");
+			else
+				iso_item.setToolTipText("No levels measured for this camera at this depth (or the PNG doesn't give its ISO)");
 		}
 		else
 		{
-			iso_item.setText("Levels for " + deep.text.get("Source") + " at ISO " + Exif.isoOf(deep.text));
+			String measured = SmoothMapper.levelsSource(camera.get("Source"), camera_sensor, camera_lens, camera_depth);
+			iso_item.setText("Levels for " + measured + " at ISO " + Exif.isoOf(camera));
+			if(camera_lens.length() > 0 && !measured.endsWith(camera_lens))
+				iso_item.setToolTipText("Not measured with " + camera_lens + ": the camera's levels for any lens");
 			iso_item.addActionListener(e ->
 			{
 				setting_levels = true;
@@ -1101,6 +1112,27 @@ public class GenericWriter
 			case ENTROPY_HUFFMAN:         return HuffmanWriter.huffmanDecode((HuffmanWriter.HuffmanChannel) coding, xdim * ydim);
 			case ENTROPY_NEIGHBOUR:       return NeighbourMapper.neighbourDecode((NeighbourMapper.NeighbourChannel) coding, xdim, ydim);
 			default: throw new IllegalArgumentException("not a coding of a channel on its own: " + entropy_type);
+		}
+	}
+
+	/**
+	 * The camera's text entries, for the Smoothing levels: a deep image's,
+	 * or an 8-bit PNG's own (Demosaicer's 8-bit sRGB PNGs name the camera
+	 * and give the shot's EXIF too); empty for any other image.
+	 *
+	 * @return the entries
+	 */
+	Map<String, String> cameraText()
+	{
+		if(deep != null)
+			return deep.text;
+		try
+		{
+			return DeepImage.readText(filename);
+		}
+		catch(IOException e)
+		{
+			return new HashMap<>();
 		}
 	}
 
