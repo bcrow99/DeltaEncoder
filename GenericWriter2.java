@@ -498,7 +498,8 @@ public class GenericWriter2
 			                                                new int[] {smooth_bilateral[c], smooth_anisotropic[c]}, on, two));
 			smooth_slider[2 * c] = two[0]; smooth_slider[2 * c + 1] = two[1];
 		}
-		// The levels measured for the camera and sensor (and its lens, if they were) at the shot's ISO (SmoothMapper.levelsFor),
+		// The levels measured for the camera and sensor (and its lens and the shot's exposure, f-number and focal length,
+		// where they were) at the shot's ISO (SmoothMapper.levelsForShot),
 		// for a PNG that says which camera and ISO (ArwDemosaic's and DngDemosaic's 16-bit
 		// ones, and Demosaicer's 8-bit sRGB ones), from the table for its depth.
 		smooth_menu.addSeparator();
@@ -507,9 +508,8 @@ public class GenericWriter2
 		int camera_depth = 8;
 		if(deep != null)
 			camera_depth = deep.depth;
-		String  camera_sensor = Exif.sensorOf(camera);
-		String  camera_lens   = Exif.lensOf(camera);
-		int[][] levels        = SmoothMapper.levelsFor(camera.get("Source"), camera_sensor, camera_lens, Exif.isoOf(camera), camera_depth);
+		String  camera_lens = Exif.lensOf(camera);
+		int[][] levels      = SmoothMapper.levelsForShot(camera, camera_depth);
 		if(levels == null)
 		{
 			iso_item.setEnabled(false);
@@ -520,9 +520,9 @@ public class GenericWriter2
 		}
 		else
 		{
-			String measured = SmoothMapper.levelsSource(camera.get("Source"), camera_sensor, camera_lens, camera_depth);
+			String measured = SmoothMapper.levelsSourceFor(camera, camera_depth);
 			iso_item.setText("Levels for " + measured + " at ISO " + Exif.isoOf(camera));
-			if(camera_lens.length() > 0 && !measured.endsWith(camera_lens))
+			if(camera_lens.length() > 0 && !measured.contains(camera_lens))
 				iso_item.setToolTipText("Not measured with " + camera_lens + ": the camera's levels for any lens");
 			iso_item.addActionListener(e ->
 			{

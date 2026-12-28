@@ -12,8 +12,9 @@ import java.util.concurrent.Future;
 import javax.imageio.ImageIO;
 
 /**
- * LS_Writer with a Chroma Resolution, as JPEG has: LeastSquaresWriter3
- * (least-squares prediction, tANS coding) with GenericWriter's quantizing
+ * LS_Writer with a Chroma Resolution, as JPEG has: LeastSquaresWriter3's
+ * coding (least-squares prediction, tANS), its fit made as GenericWriter2's
+ * RowFit makes it (Fit), with GenericWriter's quantizing
  * switches, and the colour coded at a lower resolution than the brightness,
  * for comparing with JPEGs: a PNG in, a .ls2 file out (read by LS_Reader2,
  * which rebuilds the image at its full size and says how close it is to the
@@ -69,9 +70,16 @@ import javax.imageio.ImageIO;
  * With it, --chroma-colour is 0 unless given.</li>
  * </ul>
  * Then the image, as small and coarse as the switches made it, is coded as
- * LeastSquaresWriter3 codes it (see that for the prediction, the contexts and
- * how tANS works). With every switch 0 the image is coded losslessly. The
- * header (the magic "LSS2", the full width and height, the channels, the
+ * LeastSquaresWriter3 codes it (see that for how tANS works), with three
+ * changes. The prediction is Fit's: least squares from the rows above, the
+ * window's sums kept per column, solved at every EVERY-th pixel, as
+ * GenericWriter2's RowFit does it, here written out plainly; about 3.5
+ * times as fast as the fit solved at every pixel. The context (context)
+ * looks further: WW and NN too, and the earlier channels' errors at the
+ * pixel. And the symbols (symbolOf) code the bit just below each error's
+ * top one, which isn't even, rather than sending it as it is. With every
+ * switch 0 the image is coded losslessly. The
+ * header (the magic "LSS3", the full width and height, the channels, the
  * bits, the Pixel and Colour Resolutions, the six smoothing levels, the
  * Chroma and Chroma Colour Resolutions, Near, Chroma Near, and the length of
  * the first image's part) says what the reader needs and what was done; then
@@ -84,12 +92,13 @@ public class LS_Writer2
 	private LS_Writer2() {}
 
 	// ---- The prediction and the contexts ------------------------------------------------
-	static final int RADIUS   = 5;    // the fit's window: RADIUS rows above, RADIUS columns either side
+	static final int RADIUS   = 10;   // the fit's window: RADIUS rows above, RADIUS columns either side (as GenericWriter2's)
+	static final int EVERY    = 4;    // the fit solved at every EVERY-th pixel along a row (Fit)
 	static final int CONTEXTS = 16;   // for each channel
 
 	// ---- The symbols and the coder ----------------------------------------------------
-	static final int SIZES      = 18;              // sizes of error: 0 .. 17
-	static final int SYMBOLS    = 2 * SIZES - 1;   // 0, then each size + and -: 35
+	static final int SIZES      = 18;                   // sizes of error: 0 .. 17
+	static final int SYMBOLS    = 3 + 4 * (SIZES - 2);  // 0; size 1 + and -; each size from 2, by the bit below its top, + and -: 67
 	static final int TABLE_LOG  = 12;              // the states: 2^TABLE_LOG of them
 	static final int TABLE_SIZE = 1 << TABLE_LOG;
 
@@ -392,7 +401,7 @@ public class LS_Writer2
 	}
 
 	/**
-	 * The header, at the start of out: the magic "LSS2", the image's full width
+	 * The header, at the start of out: the magic "LSS3", the image's full width
 	 * and height, its channels and bits, the Pixel and Colour Resolutions, and
 	 * the smoothing levels (G's bilateral and anisotropic, then G - R's, then
 	 * G - B's), the Chroma and Chroma Colour Resolutions, and the length of the
@@ -404,7 +413,7 @@ public class LS_Writer2
 	{
 		int end  = out_size;
 		out_size = 0;
-		writeInt(0x4C535332);   // "LSS2"
+		writeInt(0x4C535333);   // "LSS3" ("LSS2": the fit solved at every pixel, its own row in the window)
 		writeInt(width);
 		writeInt(height);
 		out[out_size++] = (byte) channels;
@@ -478,25 +487,115 @@ public class LS_Writer2
 	}
 
 	/**
-	 * The context of the pixel at (x, y) in a band: from the sizes of the
-	 * errors already made at W, N, NW and NE (those in the band), 0 (small)
-	 * to 15 (large). errors is the band's errors for this channel, and y is
-	 * counted from the band's first row.
+	 * The context of channel c's pixel at (x, y) in a band: from the sizes
+	 * of the errors already made around it, 0 (small) to 15 (large): twice
+	 * W's and N's, once NW's, NE's, WW's and NN's (those in the band), and
+	 * once each earlier channel's at this pixel (a busy place in one channel
+	 * is usually busy in the others); the sum's number of bits. errors is
+	 * the band's errors for each channel, and y is counted from the band's
+	 * first row.
 	 */
-	static int context(int[] errors, int x, int y, int width)
+	static int context(int[][] errors, int c, int x, int y, int width)
 	{
-		int k   = y * width + x;
-		int sum = 0;
+		int[] e   = errors[c];
+		int   k   = y * width + x;
+		long  sum = 0;
 		if(x > 0)
-			sum += 2 * Math.abs(errors[k - 1]);
+			sum += 2 * Math.abs(e[k - 1]);
 		if(y > 0)
-			sum += 2 * Math.abs(errors[k - width]);
+			sum += 2 * Math.abs(e[k - width]);
 		if(x > 0 && y > 0)
-			sum += Math.abs(errors[k - width - 1]);
+			sum += Math.abs(e[k - width - 1]);
 		if(y > 0 && x < width - 1)
-			sum += Math.abs(errors[k - width + 1]);
-		int context = 32 - Integer.numberOfLeadingZeros(sum);   // its number of bits: 0 for 0
+			sum += Math.abs(e[k - width + 1]);
+		if(x > 1)
+			sum += Math.abs(e[k - 2]);
+		if(y > 1)
+			sum += Math.abs(e[k - 2 * width]);
+		for(int j = 0; j < c; j++)
+			sum += Math.abs(errors[j][k]);
+		int context = 64 - Long.numberOfLeadingZeros(sum);   // its number of bits: 0 for 0
 		return Math.min(context, CONTEXTS - 1);
+	}
+
+	/**
+	 * An error's symbol, what tANS codes: 0 for 0; 1 and 2 for +1 and -1;
+	 * then for each size s from 2 (2^(s-1) to 2^s - 1 in magnitude), four:
+	 * by the bit just below the top one (0 or 1), each + then -. The bit below
+	 * the top isn't even (small magnitudes are commoner), so it's worth
+	 * coding; the bits below it (rawBits) are sent as they are.
+	 *
+	 * @param error the error
+	 * @return its symbol, 0 to SYMBOLS - 1
+	 */
+	static int symbolOf(int error)
+	{
+		int magnitude = Math.abs(error);
+		int size      = 32 - Integer.numberOfLeadingZeros(magnitude);   // 0 for 0
+		if(size == 0)
+			return 0;
+		int symbol;
+		if(size == 1)
+			symbol = 1;
+		else
+			symbol = 3 + 4 * (size - 2) + 2 * ((magnitude >> (size - 2)) & 1);
+		if(error < 0)
+			symbol++;
+		return symbol;
+	}
+
+	/**
+	 * A symbol's size: 0 for 0, 1 for the size 1 symbols, then 2 and up.
+	 *
+	 * @param symbol the symbol
+	 * @return its size
+	 */
+	static int sizeOf(int symbol)
+	{
+		if(symbol < 3)
+			return (symbol + 1) / 2;
+		return 2 + (symbol - 3) / 4;
+	}
+
+	/**
+	 * How many of a symbol's magnitude's bits are sent as they are: those
+	 * below the top one and the one below it.
+	 *
+	 * @param symbol the symbol
+	 * @return the number of bits
+	 */
+	static int rawBits(int symbol)
+	{
+		return Math.max(0, sizeOf(symbol) - 2);
+	}
+
+	/**
+	 * A symbol's magnitude less its raw bits: the top bit, and for size 2
+	 * and up the bit below it.
+	 *
+	 * @param symbol the symbol
+	 * @return the magnitude's coded part
+	 */
+	static int codedMagnitude(int symbol)
+	{
+		int size = sizeOf(symbol);
+		if(size == 0)
+			return 0;
+		if(size == 1)
+			return 1;
+		int below = ((symbol - 3) / 2) & 1;
+		return (2 | below) << (size - 2);
+	}
+
+	/**
+	 * Whether a symbol's error is negative.
+	 *
+	 * @param symbol the symbol
+	 * @return true for the - symbols
+	 */
+	static boolean negative(int symbol)
+	{
+		return symbol > 0 && (symbol - 1) % 2 == 1;
 	}
 
 	/** The median predictor of JPEG-LS (LOCO-I), from W, N and NW. */
@@ -510,62 +609,112 @@ public class LS_Writer2
 	}
 
 	/**
-	 * One channel's least-squares prediction, in one band: the prediction of
-	 * channel c from what's already known, the pixels before it in its band
-	 * (which starts at row top), and the channels before c at this pixel. As
-	 * LeastSquaresCoder's, but a band's rows are treated as an image of their
-	 * own, so the bands don't depend on each other.
+	 * What predicts a channel's values in a band, pixel by pixel in order
+	 * (the Fit; LS_Reader2 also has the one older files were coded with).
+	 */
+	interface Predictor
+	{
+		/**
+		 * The prediction at (x, y), called for every pixel of the band in order.
+		 *
+		 * @param pixels the channels (the band's values so far as the reader has them)
+		 * @param x      the column
+		 * @param y      the row
+		 * @param top    the band's first row
+		 * @param width  the width
+		 * @param max    the largest value
+		 * @return the prediction, 0 to max
+		 */
+		int predict(int[][] pixels, int x, int y, int top, int width, int max);
+	}
+
+	/**
+	 * The prediction for channel c at (x, y): least squares fitted to the
+	 * pixels above, as GenericWriter's and GenericWriter2's RowFit fits them,
+	 * written plainly. A band's rows are an image of their own, so the bands
+	 * don't depend on each other.
 	 * <p>
 	 * The fit: each pixel of the window (the RADIUS rows above, RADIUS
-	 * columns either side, and the RADIUS pixels to its left, those with all
-	 * their own neighbours inside the band) gives an equation, its value =
-	 * the weights times its features (N, W, NW, NE, WW, NN, a constant, and
-	 * for each channel before c its value here and at W and N); the weights
-	 * that make the squared misses least solve the normal equations,
-	 * (F'F + a little) w = F'v, here by Cholesky's method (the equations are
-	 * symmetric and positive). The prediction
-	 * is the weights times this pixel's features, rounded and kept in 0..max.
-	 * Near the band's edges, or if the fit fails, it's the median predictor
-	 * of JPEG-LS.
+	 * columns either side, those with all their own neighbours inside the
+	 * band) gives an equation, its value = the weights times its features (N,
+	 * W, NW, NE, WW, NN, a constant, and for each channel before c its value
+	 * here and at W and N); the weights that make the squared misses least
+	 * solve the normal equations, (F'F + a little) w = F'v, here by
+	 * Cholesky's method (the equations are symmetric and positive). The
+	 * prediction is the weights times this pixel's features, rounded and kept
+	 * in 0..max. Near the band's edges, or if the fit fails, it's the median
+	 * predictor of JPEG-LS.
 	 * <p>
-	 * The sums F'F and F'v aren't added up afresh for each pixel: from one
-	 * pixel to the next along a row, the window gains a column on the right
-	 * and loses one on the left (in the rows above), and in the pixel's own
-	 * row gains the pixel just before it and loses the one RADIUS + 1 before
-	 * it. So the sums are made at the row's first fitted pixel (x = 2), then
-	 * each step adds the pixels coming in and takes away those going out:
-	 * 12 pixels in place of 60. The features are whole numbers, so the sums
-	 * are kept as longs, and are exactly what adding them up afresh gives.
-	 * This means predict must be called for every pixel of a row in order,
-	 * as the coding does.
+	 * Three things make it fast, as in RowFit:
+	 * <ol>
+	 * <li>The window is only the rows above, so a row's fits don't depend on
+	 * the row itself (it costs a little compression: the pixels just to the
+	 * left are the closest ones). That lets the sums be kept per column:</li>
+	 * <li>For each column, the sums of its window pixels' products (F'F and
+	 * F'v for that column alone). When a row starts, each column adds its
+	 * pixel in the row just above and drops the one RADIUS + 1 rows up: two
+	 * pixels a column, however big the window, so it can be as big as
+	 * GenericWriter2's (RADIUS 10: 10 rows of 21 columns), which more than
+	 * makes up what leaving out the pixel's own row costs.
+	 * A window's sums are then its 2 RADIUS + 1 columns' sums added up, and
+	 * from one solved pixel to the next they're moved along, the columns
+	 * coming in added and those going out taken away.</li>
+	 * <li>The equations are solved only at every EVERY-th pixel along a row
+	 * (x = 2, 2 + EVERY, ...), and the pixels up to the next one use those
+	 * weights.</li>
+	 * </ol>
+	 * The features are whole numbers, so the sums are kept as longs, and are
+	 * exactly what adding them up afresh gives; the solving is done in the
+	 * same order in the writer and the reader, so both get the same
+	 * predictions. This means predict must be called for every pixel of a
+	 * band in order, as the coding does.
 	 */
-	static class Fit
+	static class Fit implements Predictor
 	{
 		final int     c;          // the channel
 		final int     features;   // 6 neighbours, a constant, 3 for each channel before
-		final long[][] sums;      // F'F (the upper half: j >= i), with F'v as column features
-		int           samples;    // how many pixels are in the sums
+		final int     terms;      // the sums kept: F'F's upper half (j >= i), then F'v
+		final int     width;      // the image's width
+		final long[]  column;     // column x's sums at x * terms (rows y - RADIUS .. y - 1)
+		final long[]  window;     // the solved pixel's window's sums
+		int           window_x;   // the solved pixel the window is at (-1: none yet this row)
+		int           rows;       // how many rows are in the columns' sums
+		int           row = -1;   // the row the columns are at
 
 		// Working space.
 		final long[]     fl;       // a pixel's features, as whole numbers
 		final double[][] a;        // the equations being solved
 		final double[]   weight;   // the fitted weights
+		boolean          solved;   // whether the last solve worked (weight is good)
 
-		Fit(int c)
+		/**
+		 * Channel c's fit, for an image this wide.
+		 *
+		 * @param c     the channel
+		 * @param width the image's width
+		 */
+		Fit(int c, int width)
 		{
-			this.c   = c;
-			features = 7 + 3 * c;
-			sums     = new long[features][features + 1];
-			fl       = new long[features];
-			a        = new double[features][features + 1];
-			weight   = new double[features];
+			this.c     = c;
+			this.width = width;
+			features   = 7 + 3 * c;
+			terms      = features * (features + 1) / 2 + features;
+			column     = new long[width * terms];
+			window     = new long[terms];
+			fl         = new long[features];
+			a          = new double[features][features + 1];
+			weight     = new double[features];
 		}
 
 		/** The prediction at (x, y); see the class's description. */
-		int predict(int[][] pixels, int x, int y, int top, int width, int max)
+		public int predict(int[][] pixels, int x, int y, int top, int width, int max)
 		{
 			int[] v = pixels[c];
 			int   k = y * width + x;
+
+			// ---- A new row: the columns brought to its window ----------------------------
+			if(y != row)
+				moveTo(pixels, y, top);
 
 			// ---- Near the edges: the median predictor (as JPEG-LS), or simpler ----
 			if(y < top + 2 || x < 2 || x > width - 3)
@@ -580,44 +729,121 @@ public class LS_Writer2
 			}
 			int median = median(v[k - 1], v[k - width], v[k - width - 1]);
 
-			// ---- The sums over the window: made afresh at x = 2, else moved along ----
-			int first_ty = Math.max(y - RADIUS, top + 2);   // the window's rows above: first_ty .. y - 1
-			if(x == 2)
+			// ---- At a solved pixel: the window moved here, and the equations solved ----
+			if((x - 2) % EVERY == 0)
 			{
-				for(int i = 0; i < features; i++)
-					java.util.Arrays.fill(sums[i], 0);
-				samples = 0;
-				int last_tx = Math.min(x + RADIUS, width - 3);
-				for(int ty = first_ty; ty < y; ty++)
-					for(int tx = 2; tx <= last_tx; tx++)
-						add(pixels, ty * width + tx, width, 1);
-				// (In this pixel's own row there's nothing yet: the window starts at x = 2.)
+				moveWindow(x);
+				int columns = Math.min(x + RADIUS, width - 3) - Math.max(x - RADIUS, 2) + 1;
+				solved      = rows * columns >= 2 * features && solve();
+			}
+			if(!solved)
+				return median;
+
+			// ---- The prediction: the weights times this pixel's features -----------------
+			featuresOf(pixels, k, width);
+			double prediction = 0;
+			for(int i = 0; i < features; i++)
+				prediction += weight[i] * fl[i];
+			if(Double.isNaN(prediction))
+				return median;
+			long rounded = Math.round(prediction);
+			return (int) Math.max(0, Math.min(max, rounded));
+		}
+
+		/**
+		 * Brings the columns to row y's window: rows max(y - RADIUS, top + 2)
+		 * to y - 1. Row y - 1 added, row y - 1 - RADIUS dropped; at the band's
+		 * start, all emptied.
+		 */
+		void moveTo(int[][] pixels, int y, int top)
+		{
+			if(row < 0 || y == top || y != row + 1)
+			{
+				java.util.Arrays.fill(column, 0);
+				rows = 0;
+				for(int ty = Math.max(y - RADIUS, top + 2); ty < y; ty++)
+					addRow(pixels, ty, 1);
 			}
 			else
 			{
-				int in_tx  = x + RADIUS;       // the column coming in, in the rows above
-				int out_tx = x - RADIUS - 1;   // the column going out, in every row
-				for(int ty = first_ty; ty < y; ty++)
-				{
-					if(in_tx <= width - 3)
-						add(pixels, ty * width + in_tx, width, 1);
-					if(out_tx >= 2)
-						add(pixels, ty * width + out_tx, width, -1);
-				}
-				add(pixels, y * width + x - 1, width, 1);   // the pixel just before, in this row
-				if(out_tx >= 2)
-					add(pixels, y * width + out_tx, width, -1);
+				if(y - 1 >= top + 2)
+					addRow(pixels, y - 1, 1);
+				if(y - 1 - RADIUS >= top + 2)
+					addRow(pixels, y - 1 - RADIUS, -1);
 			}
-			if(samples < 2 * features)
-				return median;
+			row      = y;
+			window_x = -1;
+		}
 
+		/** Adds row ty's pixels to their columns' sums (sign 1), or takes them away (sign -1). */
+		void addRow(int[][] pixels, int ty, int sign)
+		{
+			for(int tx = 2; tx <= width - 3; tx++)
+			{
+				int t = ty * width + tx;
+				featuresOf(pixels, t, width);
+				long target = pixels[c][t];
+				int  at     = tx * terms;
+				for(int i = 0; i < features; i++)
+				{
+					long fi = sign * fl[i];
+					for(int j = i; j < features; j++)
+						column[at++] += fi * fl[j];
+				}
+				for(int i = 0; i < features; i++)
+					column[at++] += sign * fl[i] * target;
+			}
+			rows += sign;
+		}
+
+		/**
+		 * Moves the window to the solved pixel x: columns max(x - RADIUS, 2)
+		 * to min(x + RADIUS, width - 3). The first in a row is added up
+		 * afresh; the rest are moved along from the last.
+		 */
+		void moveWindow(int x)
+		{
+			int first = Math.max(x - RADIUS, 2), last = Math.min(x + RADIUS, width - 3);
+			if(window_x < 0)
+			{
+				java.util.Arrays.fill(window, 0);
+				for(int tx = first; tx <= last; tx++)
+					addColumn(tx, 1);
+			}
+			else
+			{
+				int old_first = Math.max(window_x - RADIUS, 2), old_last = Math.min(window_x + RADIUS, width - 3);
+				for(int tx = old_last + 1; tx <= last; tx++)
+					addColumn(tx, 1);
+				for(int tx = old_first; tx < first; tx++)
+					addColumn(tx, -1);
+			}
+			window_x = x;
+		}
+
+		/** Adds column tx's sums to the window's (sign 1), or takes them away (sign -1). */
+		void addColumn(int tx, int sign)
+		{
+			int at = tx * terms;
+			for(int t = 0; t < terms; t++)
+				window[t] += sign * column[at + t];
+		}
+
+		/**
+		 * Solves the window's equations for the weights, by Cholesky's method;
+		 * false if they aren't positive (the fit fails).
+		 */
+		boolean solve()
+		{
 			// ---- The equations: the sums, a little added to the diagonal -------------
 			// (Only the lower half is needed: a[i][j] for j <= i, and the right side.)
+			int at = 0;
+			for(int i = 0; i < features; i++)
+				for(int j = i; j < features; j++)
+					a[j][i] = window[at++];
 			for(int i = 0; i < features; i++)
 			{
-				for(int j = 0; j <= i; j++)
-					a[i][j] = sums[j][i];
-				a[i][features]  = sums[i][features];
+				a[i][features]  = window[at++];
 				a[i][i]        += 1e-6 * a[i][i] + 1e-3;
 			}
 
@@ -636,49 +862,21 @@ public class LS_Writer2
 					else if(sum > 1e-9)
 						a[i][i] = Math.sqrt(sum);
 					else
-						return median;   // not positive: the fit fails
+						return false;   // not positive: the fit fails
 				}
 				double sum = a[i][features];
 				for(int m = 0; m < i; m++)
 					sum -= a[i][m] * a[m][features];
 				a[i][features] = sum / a[i][i];
 			}
-
-			// Back-substitution, and the prediction as it goes: weight i times this
-			// pixel's feature i.
-			featuresOf(pixels, k, width);
-			double prediction = 0;
 			for(int row = features - 1; row >= 0; row--)
 			{
 				double sum = a[row][features];
 				for(int j = row + 1; j < features; j++)
 					sum -= a[j][row] * weight[j];
-				weight[row]  = sum / a[row][row];
-				prediction  += weight[row] * fl[row];
+				weight[row] = sum / a[row][row];
 			}
-			if(Double.isNaN(prediction))
-				return median;
-			long rounded = Math.round(prediction);
-			return (int) Math.max(0, Math.min(max, rounded));
-		}
-
-		/**
-		 * Adds training pixel t's equation to the sums (sign 1), or takes it
-		 * away (sign -1).
-		 */
-		void add(int[][] pixels, int t, int width, int sign)
-		{
-			featuresOf(pixels, t, width);
-			long target = pixels[c][t];
-			for(int i = 0; i < features; i++)
-			{
-				long   fi  = sign * fl[i];
-				long[] row = sums[i];
-				for(int j = i; j < features; j++)
-					row[j] += fi * fl[j];
-				row[features] += fi * target;
-			}
-			samples += sign;
+			return true;
 		}
 
 		/**
@@ -752,7 +950,7 @@ public class LS_Writer2
 			// Each channel's fit (its sums and working space).
 			Fit[] fits = new Fit[channels];
 			for(int c = 0; c < channels; c++)
-				fits[c] = new Fit(c);
+				fits[c] = new Fit(c, width);
 
 			for(int y = first_row; y < end_row; y++)
 				for(int x = 0; x < width; x++)
@@ -775,15 +973,8 @@ public class LS_Writer2
 							pixels[c][k] = Math.max(0, Math.min(max, prediction + error * step));
 						}
 						errors[c][here] = error;
-						int context     = context(errors[c], x, y - first_row, width);
-
-						// The symbol: 0 for 0; 2 * size - 1 for +, 2 * size for -.
-						int size   = 32 - Integer.numberOfLeadingZeros(Math.abs(error));
-						int symbol = 0;
-						if(error > 0)
-							symbol = 2 * size - 1;
-						else if(error < 0)
-							symbol = 2 * size;
+						int context     = context(errors, c, x, y - first_row, width);
+						int symbol      = symbolOf(error);
 						symbols[c][here]  = (byte) symbol;
 						contexts[c][here] = (byte) context;
 						count[c][context][symbol]++;
@@ -834,9 +1025,9 @@ public class LS_Writer2
 			int[][] state = new int[channels][CONTEXTS];
 			for(int c = 0; c < channels; c++)
 				java.util.Arrays.fill(state[c], TABLE_SIZE);
-			int[] lower_mask = new int[SYMBOLS];   // picks a symbol's lower bits out of the magnitude
+			int[] lower_mask = new int[SYMBOLS];   // picks the bits a symbol leaves out of the magnitude (sent as they are)
 			for(int i = 0; i < SYMBOLS; i++)
-				lower_mask[i] = (1 << Math.max(0, (i + 1) / 2 - 1)) - 1;
+				lower_mask[i] = (1 << rawBits(i)) - 1;
 
 			for(int here = samples - 1; here >= 0; here--)
 				for(int c = channels - 1; c >= 0; c--)

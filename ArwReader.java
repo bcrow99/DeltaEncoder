@@ -339,7 +339,7 @@ public class ArwReader implements MosaicMapper
         long[] f = exif.rational(33437), focal = exif.rational(37386);
         return new Exif(exif.value(34855, 0), exif.rational(33434),
                 f != null ? (double) f[0] / f[1] : 0, focal != null ? (double) focal[0] / focal[1] : 0, exif.value(41989, 0),
-                exif.text(42036));   // LensModel
+                exif.text(42036), "", exif.fractions(42034));   // LensModel, LensSpecification
     }
 
     // ------------------------------------------------------- white balance
@@ -481,6 +481,37 @@ public class ArwReader implements MosaicMapper
                     out.append((char) c);
                 }
             return out.toString().trim();
+        }
+
+        /**
+         * A RATIONAL tag's values, each numerator over denominator (0 for a
+         * zero denominator), or null if it's absent or of another type.
+         */
+        double[] fractions(int tag)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int entry = offset + 2 + 12 * i;
+                if ((file.getShort(entry) & 0xffff) != tag)
+                    continue;
+                int type = file.getShort(entry + 2) & 0xffff;
+                int n    = file.getInt(entry + 4);
+                if (type != 5 || n < 1 || n > 64)
+                    return null;
+                int at = file.getInt(entry + 8) - base;
+                if (at < 0 || at + 8 * n > file.capacity())
+                    return null;
+                double[] out = new double[n];
+                for (int k = 0; k < n; k++)
+                {
+                    long top    = file.getInt(at + 8 * k) & 0xffffffffL;
+                    long bottom = file.getInt(at + 8 * k + 4) & 0xffffffffL;
+                    if (bottom != 0)
+                        out[k] = top / (double) bottom;
+                }
+                return out;
+            }
+            return null;
         }
 
         /**

@@ -35,6 +35,12 @@ public final class Exif
      * one sensor, or a phone not in SENSORS.
      */
     public final String sensor;
+    /**
+     * The lens's range (EXIF LensSpecification): {its shortest and longest
+     * focal lengths, mm, and its widest f-numbers at each, 0 if unsaid}, or
+     * null if the file doesn't say.
+     */
+    public final double[] lensRange;
 
     /**
      * Phones' camera units, each a sensor and its fixed lens: the model (or
@@ -65,7 +71,7 @@ public final class Exif
      */
     public Exif(int iso, long[] exposureTime, double fNumber, double focalLength, int focalLength35)
     {
-        this(iso, exposureTime, fNumber, focalLength, focalLength35, "", "");
+        this(iso, exposureTime, fNumber, focalLength, focalLength35, "", "", null);
     }
 
     /**
@@ -80,7 +86,23 @@ public final class Exif
      */
     public Exif(int iso, long[] exposureTime, double fNumber, double focalLength, int focalLength35, String lens)
     {
-        this(iso, exposureTime, fNumber, focalLength, focalLength35, lens, "");
+        this(iso, exposureTime, fNumber, focalLength, focalLength35, lens, "", null);
+    }
+
+    /**
+     * What a file says (0 or null for what it doesn't), without the lens's range.
+     *
+     * @param iso           the ISO
+     * @param exposureTime  {numerator, denominator} seconds, or null
+     * @param fNumber       the f-number
+     * @param focalLength   the focal length, mm
+     * @param focalLength35 the focal length in 35 mm film terms, mm
+     * @param lens          the lens's name, or "" or null
+     * @param sensor        a phone's camera unit (SENSORS), or "" or null
+     */
+    public Exif(int iso, long[] exposureTime, double fNumber, double focalLength, int focalLength35, String lens, String sensor)
+    {
+        this(iso, exposureTime, fNumber, focalLength, focalLength35, lens, sensor, null);
     }
 
     /**
@@ -93,8 +115,10 @@ public final class Exif
      * @param focalLength35 the focal length in 35 mm film terms, mm
      * @param lens          the lens's name, or "" or null
      * @param sensor        a phone's camera unit (SENSORS), or "" or null
+     * @param lensRange     the lens's range (LensSpecification: shortest and longest focal length, then their f-numbers), or null
      */
-    public Exif(int iso, long[] exposureTime, double fNumber, double focalLength, int focalLength35, String lens, String sensor)
+    public Exif(int iso, long[] exposureTime, double fNumber, double focalLength, int focalLength35, String lens, String sensor,
+                double[] lensRange)
     {
         this.iso = Math.max(0, iso);
         this.exposureTime = exposureTime != null && exposureTime.length == 2 && exposureTime[0] > 0 && exposureTime[1] > 0
@@ -104,6 +128,49 @@ public final class Exif
         this.focalLength35 = Math.max(0, focalLength35);
         this.lens = printable(lens);
         this.sensor = printable(sensor);
+        this.lensRange = range(lensRange);
+    }
+
+    /**
+     * A LensSpecification's four values kept if they make sense (a shortest
+     * focal length above 0, the longest no shorter; an f-number below 0 or
+     * not a number taken as unsaid, 0), else null.
+     */
+    private static double[] range(double[] v)
+    {
+        if (v == null || v.length < 4)
+            return null;
+        boolean focal_ok = v[0] > 0 && v[1] >= v[0] && v[1] < 100000;
+        if (!focal_ok)
+            return null;
+        double[] kept = {v[0], v[1], v[2], v[3]};
+        for (int i = 2; i < 4; i++)
+            if (!(kept[i] > 0 && kept[i] < 1000))
+                kept[i] = 0;
+        return kept;
+    }
+
+    /**
+     * The lens's range as text: "24-105 mm, f/4", "150-600 mm, f/5-6.3", or
+     * "50 mm, f/1.8" for a prime; "" if unknown.
+     *
+     * @return the text
+     */
+    public String lensRangeText()
+    {
+        if (lensRange == null)
+            return "";
+        String text = decimal(lensRange[0]);
+        if (lensRange[1] > lensRange[0])
+            text = text + "-" + decimal(lensRange[1]);
+        text = text + " mm";
+        if (lensRange[2] > 0)
+        {
+            text = text + ", f/" + decimal(lensRange[2]);
+            if (lensRange[3] > 0 && lensRange[3] != lensRange[2])
+                text = text + "-" + decimal(lensRange[3]);
+        }
+        return text;
     }
 
     /**
@@ -154,7 +221,8 @@ public final class Exif
      * Puts what's known into a PNG's text entries, in this order: "ISO"
      * (such as 400), "Exposure time" (1/125 s, or 2.5 s), "F-number" (5.6),
      * "Focal length" (6.3 mm), "Focal length (35 mm film)" (23 mm),
-     * "Sensor" (main camera) and "Lens" (FE 24-105mm F4 G OSS).
+     * "Sensor" (main camera), "Lens" (FE 24-105mm F4 G OSS) and "Lens range"
+     * (24-105 mm, f/4).
      *
      * @param text the entries
      */
@@ -177,6 +245,8 @@ public final class Exif
             text.put("Sensor", sensor);
         if (lens.length() > 0)
             text.put("Lens", lens);
+        if (lensRange != null)
+            text.put("Lens range", lensRangeText());
     }
 
     /** A number to 6 decimals at most, without trailing zeros (5.6, 23.161766, 4). */
@@ -232,20 +302,58 @@ public final class Exif
         String sensor = text.get("Sensor");
         if (sensor != null && sensor.trim().length() > 0)
             return sensor.trim();
-        double focal = 0;
+        return sensorFor(text.get("Source"), fNumberOf(text), focalLengthOf(text));
+    }
+
+    /**
+     * The focal length a PNG's text entries give ("Focal length", such as
+     * 6.3 mm), mm; 0 if none.
+     *
+     * @param text the entries
+     * @return the focal length
+     */
+    public static double focalLengthOf(Map<String, String> text)
+    {
         String written = text.get("Focal length");
-        if (written != null)
+        if (written == null)
+            return 0;
+        try
         {
-            try
-            {
-                focal = Double.parseDouble(written.replace("mm", "").trim());
-            }
-            catch (NumberFormatException e)
-            {
-                focal = 0;
-            }
+            return Double.parseDouble(written.replace("mm", "").trim());
         }
-        return sensorFor(text.get("Source"), fNumberOf(text), focal);
+        catch (NumberFormatException e)
+        {
+            return 0;
+        }
+    }
+
+    /**
+     * The exposure time a PNG's text entries give ("Exposure time", such as
+     * 1/125 s or 2.5 s), seconds; 0 if none.
+     *
+     * @param text the entries
+     * @return the exposure time
+     */
+    public static double exposureOf(Map<String, String> text)
+    {
+        String written = text.get("Exposure time");
+        if (written == null)
+            return 0;
+        String time = written.replace("s", "").trim();
+        try
+        {
+            int slash = time.indexOf('/');
+            if (slash < 0)
+                return Double.parseDouble(time);
+            double over = Double.parseDouble(time.substring(slash + 1).trim());
+            if (over <= 0)
+                return 0;
+            return Double.parseDouble(time.substring(0, slash).trim()) / over;
+        }
+        catch (NumberFormatException e)
+        {
+            return 0;
+        }
     }
 
     /**

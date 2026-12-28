@@ -26,7 +26,8 @@ import javax.imageio.ImageIO;
  *   java LS_Reader2 in.ls2 out.png [original.png] [threads]
  * </pre>
  *
- * It decodes the image as LS_Writer2 coded it (see LeastSquaresReader3),
+ * It decodes the image as LS_Writer2 coded it (see LeastSquaresReader3; the
+ * prediction is LS_Writer2.Fit, or for an older "LSS2" file, EveryPixelFit),
  * then undoes the switches as GenericReader does: the Pixel Resolution by
  * making it full size again (ResizeMapper.resize2), then the Colour
  * Resolution by shifting the values back up (DeltaMapper.shift); with a
@@ -47,12 +48,13 @@ public class LS_Reader2
 	/** Not used: everything here is static. */
 	private LS_Reader2() {}
 
-	// ---- The prediction, the contexts, the symbols and the codes (as LS_Writer2's)
-	static final int RADIUS     = 5;
-	static final int CONTEXTS   = 16;
-	static final int SIZES      = 18;
-	static final int SYMBOLS    = 2 * SIZES - 1;
-	static final int TABLE_LOG  = 12;
+	// ---- The prediction, the contexts, the symbols and the codes (as LS_Writer2's;
+	// RADIUS and OLD_SYMBOLS are "LSS2" files', the rest are both's)
+	static final int RADIUS      = 5;
+	static final int CONTEXTS    = 16;
+	static final int SIZES       = 18;
+	static final int OLD_SYMBOLS = 2 * SIZES - 1;   // "LSS2": 0, then each size + and -
+	static final int TABLE_LOG   = 12;
 	static final int TABLE_SIZE = 1 << TABLE_LOG;
 
 	// ---- The file -----------------------------------------------------------------------
@@ -67,6 +69,8 @@ public class LS_Reader2
 
 	// ---- The full image, and the switches, as the header says --------------------------
 	static int   image_width, image_height, image_bits, pixel_quant, pixel_shift, chroma, chroma_shift, near, chroma_near;
+	/** The file is an "LSS2" one, coded with the older fit (EveryPixelFit); else "LSS3" (LS_Writer2.Fit). */
+	static boolean every_pixel_fit;
 	static int[] bilateral   = new int[3];
 	static int[] anisotropic = new int[3];
 
@@ -299,8 +303,10 @@ public class LS_Reader2
 	static int[][] decode(byte[] coded) throws Exception
 	{
 		in = coded;
-		if(readInt(0) != 0x4C535332)
+		int magic = readInt(0);
+		if(magic != 0x4C535333 && magic != 0x4C535332)
 			throw new IOException("not an LS_Writer2 file");
+		every_pixel_fit = magic == 0x4C535332;   // "LSS2": the older fit
 		image_width  = readInt(4);
 		image_height = readInt(8);
 		int image_channels = coded[12];
@@ -396,7 +402,8 @@ public class LS_Reader2
 	}
 
 	/**
-	 * The context of the pixel at (x, y) in a band: from the sizes of the
+	 * The context "LSS2" files were coded with (LS_Writer2.context, now):
+	 * the pixel at (x, y) in a band, from the sizes of the
 	 * errors already made at W, N, NW and NE (those in the band), 0 (small)
 	 * to 15 (large). errors is the band's errors for this channel, and y is
 	 * counted from the band's first row.
@@ -428,11 +435,13 @@ public class LS_Reader2
 	}
 
 	/**
-	 * One channel's least-squares prediction, in one band: the prediction of
-	 * channel c from what's already known, the pixels before it in its band
-	 * (which starts at row top), and the channels before c at this pixel. As
-	 * LeastSquaresCoder's, but a band's rows are treated as an image of their
-	 * own, so the bands don't depend on each other.
+	 * The fit "LSS2" files were coded with (LS_Writer2's now is LS_Writer2.Fit,
+	 * for "LSS3" files): one channel's least-squares prediction, in one band:
+	 * the prediction of channel c from what's already known, the pixels before
+	 * it in its band (which starts at row top), and the channels before c at
+	 * this pixel, solved afresh at every pixel. As LeastSquaresCoder's, but a
+	 * band's rows are treated as an image of their own, so the bands don't
+	 * depend on each other.
 	 * <p>
 	 * The fit: each pixel of the window (the RADIUS rows above, RADIUS
 	 * columns either side, and the RADIUS pixels to its left, those with all
@@ -457,7 +466,7 @@ public class LS_Reader2
 	 * This means predict must be called for every pixel of a row in order,
 	 * as the coding does.
 	 */
-	static class Fit
+	static class EveryPixelFit implements LS_Writer2.Predictor
 	{
 		final int     c;          // the channel
 		final int     features;   // 6 neighbours, a constant, 3 for each channel before
@@ -469,7 +478,7 @@ public class LS_Reader2
 		final double[][] a;        // the equations being solved
 		final double[]   weight;   // the fitted weights
 
-		Fit(int c)
+		EveryPixelFit(int c)
 		{
 			this.c   = c;
 			features = 7 + 3 * c;
@@ -480,7 +489,7 @@ public class LS_Reader2
 		}
 
 		/** The prediction at (x, y); see the class's description. */
-		int predict(int[][] pixels, int x, int y, int top, int width, int max)
+		public int predict(int[][] pixels, int x, int y, int top, int width, int max)
 		{
 			int[] v = pixels[c];
 			int   k = y * width + x;
@@ -661,10 +670,13 @@ public class LS_Reader2
 			// ---- The shares, and a table for each channel and context ----------------
 			// Each entry: symbol + nb << 8 + base << 16, so the next state is base
 			// + the nb bits read.
-			int[][][] share = new int[channels][CONTEXTS][SYMBOLS];
+			int symbols = LS_Writer2.SYMBOLS;   // this file's
+			if(every_pixel_fit)
+				symbols = OLD_SYMBOLS;
+			int[][][] share = new int[channels][CONTEXTS][symbols];
 			for(int c = 0; c < channels; c++)
 				for(int t = 0; t < CONTEXTS; t++)
-					for(int s = 0; s < SYMBOLS; s++)
+					for(int s = 0; s < symbols; s++)
 					{
 						int n = read(4);   // how many bits the share has: 0 for 0
 						if(n > 0)
@@ -677,12 +689,12 @@ public class LS_Reader2
 				{
 					int[] f = share[c][t];
 					int   total = 0;
-					for(int s = 0; s < SYMBOLS; s++)
+					for(int s = 0; s < symbols; s++)
 						total += f[s];
 					if(total == 0)
 						continue;   // the table isn't used
 					int[] symbol_of = spread(f);
-					int[] seen      = new int[SYMBOLS];
+					int[] seen      = new int[symbols];
 					table[c][t]     = new int[TABLE_SIZE];
 					for(int x = 0; x < TABLE_SIZE; x++)
 					{
@@ -702,23 +714,39 @@ public class LS_Reader2
 
 			// For each symbol: its magnitude's top bit, the mask for its lower bits
 			// (none for 0 and the size 1 symbols), and its sign: 0 for +, -1 for -.
-			int[] top        = new int[SYMBOLS];
-			int[] lower_mask = new int[SYMBOLS];
-			int[] sign       = new int[SYMBOLS];
-			for(int i = 1; i < SYMBOLS; i++)
+			int[] top        = new int[symbols];
+			int[] lower_mask = new int[symbols];
+			int[] sign       = new int[symbols];
+			for(int i = 1; i < symbols; i++)
 			{
-				int size      = (i + 1) / 2;
-				top[i]        = 1 << (size - 1);
-				lower_mask[i] = top[i] - 1;
-				if(i % 2 == 0)
-					sign[i] = -1;
+				if(every_pixel_fit)
+				{
+					// "LSS2": 2 size - 1 for +, 2 size for -, the bits below the top as they are
+					int size      = (i + 1) / 2;
+					top[i]        = 1 << (size - 1);
+					lower_mask[i] = top[i] - 1;
+					if(i % 2 == 0)
+						sign[i] = -1;
+				}
+				else
+				{
+					top[i]        = LS_Writer2.codedMagnitude(i);
+					lower_mask[i] = (1 << LS_Writer2.rawBits(i)) - 1;
+					if(LS_Writer2.negative(i))
+						sign[i] = -1;
+				}
 			}
 
 			int[][]    errors   = new int[channels][width * rows];
 			// Each channel's fit (its sums and working space).
-			Fit[] fits = new Fit[channels];
+			LS_Writer2.Predictor[] fits = new LS_Writer2.Predictor[channels];
 			for(int c = 0; c < channels; c++)
-				fits[c] = new Fit(c);
+			{
+				if(every_pixel_fit)
+					fits[c] = new EveryPixelFit(c);
+				else
+					fits[c] = new LS_Writer2.Fit(c, width);
+			}
 
 			for(int y = first_row; y < end_row; y++)
 				for(int x = 0; x < width; x++)
@@ -729,7 +757,11 @@ public class LS_Reader2
 					{
 						// ---- Predict, as the encoder did, and the context ----------------
 						int prediction = fits[c].predict(pixels, x, y, first_row, width, max);
-						int context    = context(errors[c], x, y - first_row, width);
+						int context;
+						if(every_pixel_fit)
+							context = context(errors[c], x, y - first_row, width);
+						else
+							context = LS_Writer2.context(errors, c, x, y - first_row, width);
 
 						// ---- The symbol: its state's entry; then the next state, from nb bits
 						int entry  = table[c][context][state[c][context]];

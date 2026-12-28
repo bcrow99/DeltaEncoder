@@ -432,7 +432,10 @@ public class DngReader implements MosaicMapper
         if (lens.length() == 0 && exif != null)
             lens = exif.text(42036);
         String sensor = Exif.sensorFor(b.model, f, focal);   // the phone's camera unit
-        b.exif = new Exif((int) iso, time, f, focal, (int) focal35, lens, sensor);
+        double[] range = ifd0.values(42034);   // LensSpecification
+        if (range == null && exif != null)
+            range = exif.values(42034);
+        b.exif = new Exif((int) iso, time, f, focal, (int) focal35, lens, sensor, range);
     }
 
     private static double[][] toMatrix(double[] v)

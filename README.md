@@ -363,7 +363,33 @@ and beats dropping their bits too: with --chroma 10 --near 2,
 --chroma-near 8 gives 0.0866 at 34.4 dB (SSIM 0.981), as JPEG's quality 90
 in size and SSIM, with a better PSNR; --chroma-near 12, 0.0816 at 33.6 dB.
 At heavier compression JPEG still leads (quality 75: 0.048 at SSIM 0.962,
-where LS_Writer2 needs about 0.06).
+where LS_Writer2 needs about 0.06). (These figures are from the fit solved
+at every pixel, the "LSS2" files LS_Reader2 still reads.)
+
+LS_Writer2's fit ("LSS3" files) is now made as GenericWriter2's RowFit makes
+it, written out plainly (LS_Writer2.Fit), as a readable guide to what the
+generic writers do: the window is the 10 rows above (21 columns), so its
+sums can be kept per column, each column adding the row just above and
+dropping the one 11 rows up as a row starts; a solved pixel's sums are its
+columns' sums, moved along from the last; and the equations are solved at
+every 4th pixel, the pixels between using those weights. On ten images
+(seven test images, A7 IV and phone frames) that's about 3.4 times as fast
+to code and decode as solving at every pixel (0.55 µs a pixel against
+1.8), with files 1% (lossless) to 5% (--near 4) smaller; GenericWriter2,
+with its context mixing arithmetic coder, is still about 5% smaller again,
+at about the same speed. Solving at every 4th pixel costs nothing measurable;
+leaving out the pixel's own row costs about 2%, which the bigger window
+more than makes up.
+
+Its tANS coding gained two things on top (LS_Writer2.context and
+symbolOf): the context also counts WW's and NN's errors and the earlier
+channels' errors at the pixel, and each error's symbol now carries the bit
+just below its top one (67 symbols in place of 35), which isn't even and so
+is worth coding; the bits below it are still sent as they are. Together
+they make the files about 2% smaller (rates on the ten images: lossless
+0.4760, --near 2 0.2318), at the same speed, leaving GenericWriter2 3 to 5%
+smaller. Wider context sums, finer context steps, and contexts by the
+neighbours' error signs each gave well under 1%.
 
 ## Reading raw camera files
 
@@ -405,8 +431,11 @@ writes a 16-bit-per-channel PNG (linear values times 4), or 8 bits for
 Both readers also give how the shot was taken (Exif: the ISO, exposure
 time, f-number, focal lengths, sensor and lens), and the PNGs carry it as
 text entries ("ISO", "Exposure time", "F-number", "Focal length", "Focal
-length (35 mm film)", "Sensor", "Lens"): GenericWriter sets its smoothing
-from the camera, sensor, lens and ISO. The lens (EXIF LensModel, which Sony
+length (35 mm film)", "Sensor", "Lens", "Lens range", such as 24-105 mm,
+f/4, from EXIF LensSpecification): GenericWriter sets its smoothing from
+the camera, sensor, lens and ISO (SmoothMapper.levelsForShot), and a table
+entry can be limited to a range of exposure times, f-numbers and focal
+lengths, the narrowest entry that holds the shot used. The lens (EXIF LensModel, which Sony
 writes) tells an interchangeable lens camera's lenses apart; "Sensor" names
 a phone's camera unit (its sensor and fixed lens, such as "main camera" or
 "5x telephoto"), found from its f-number and focal length (Exif.SENSORS),

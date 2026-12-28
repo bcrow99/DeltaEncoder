@@ -1,3 +1,5 @@
+import java.util.Map;
+
 /**
  * Smoothing before quantizing (the writers' Quantization &gt; Smoothing):
  * edge-preserving noise reduction of three channels, G, G - R and G - B,
@@ -58,13 +60,19 @@ public class SmoothMapper
 	/** The strongest level (0: no smoothing). */
 	static final int MAX_LEVEL = 10;
 
+	/** No limit (the top of an entry's range). */
+	static final double ANY = Double.MAX_VALUE;
+
 	/**
 	 * Levels for deep images (the 16-bit path: camera colours at their own
 	 * precision, smoothed in the square-root domain), by camera and ISO,
 	 * measured on ISO ladders: for each camera (its model; its sensor, a
 	 * phone's camera unit as Exif.SENSORS names it, "" for a camera whose
-	 * body is its one sensor; and its lens, as the PNG's "Lens" entry names
-	 * it, "" for any lens), rows of {the highest ISO the
+	 * body is its one sensor; its lens, as the PNG's "Lens" entry names it,
+	 * "" for any lens; and the shots it's for, {the shortest and longest
+	 * exposure times, s, the lowest and highest f-numbers, the shortest and
+	 * longest focal lengths, mm}, 0 and ANY for no limit, or null for any
+	 * shot), rows of {the highest ISO the
 	 * row is for, G's bilateral and anisotropic levels, then G - R's and G -
 	 * B's (the same)}. Each row's highest ISO is halfway (geometrically)
 	 * to the next ladder step. The A7 IV's: its IsoLadder and IsoLadder3
@@ -81,7 +89,7 @@ public class SmoothMapper
 	 * for any lens for others, and for PNGs that don't name their lens.
 	 */
 	private static final Object[][] LEVELS_BY_ISO = {
-		{"ILCE-7M4", "", "FE 24-105mm F4 G OSS", new int[][] {
+		{"ILCE-7M4", "", "FE 24-105mm F4 G OSS", null, new int[][] {
 			{141,   1, 0, 1, 0},
 			{283,   1, 0, 1, 0},
 			{566,   1, 1, 1, 0},
@@ -89,7 +97,7 @@ public class SmoothMapper
 			{2263,  1, 2, 2, 2},
 			{4525,  2, 2, 2, 7},
 			{Integer.MAX_VALUE, 2, 3, 3, 9}}},
-		{"ILCE-7M4", "", "150-600mm F5-6.3 DG DN OS | Sports 021", new int[][] {
+		{"ILCE-7M4", "", "150-600mm F5-6.3 DG DN OS | Sports 021", null, new int[][] {
 			{141,   0, 1, 1, 0},
 			{283,   1, 1, 2, 0},
 			{566,   1, 2, 2, 2},
@@ -97,7 +105,7 @@ public class SmoothMapper
 			{2263,  1, 3, 2, 6},
 			{4525,  2, 3, 2, 10},
 			{Integer.MAX_VALUE, 3, 3, 4, 10}}},
-		{"ILCE-7M4", "", "", new int[][] {
+		{"ILCE-7M4", "", "", null, new int[][] {
 			{141,   0, 1, 1, 0},
 			{283,   1, 1, 2, 0},
 			{566,   1, 1, 2, 1},
@@ -105,7 +113,7 @@ public class SmoothMapper
 			{2263,  2, 2, 2, 6},
 			{4525,  2, 3, 2, 10},
 			{Integer.MAX_VALUE, 2, 4, 3, 10}}},
-		{"SM-S928U", "main camera", "", new int[][] {
+		{"SM-S928U", "main camera", "", null, new int[][] {
 			{70,    1, 1, 2, 6},
 			{141,   1, 2, 2, 8},
 			{281,   1, 2, 3, 9},
@@ -113,7 +121,7 @@ public class SmoothMapper
 			{1125,  4, 2, 4, 10},
 			{2251,  4, 4, 4, 10},
 			{Integer.MAX_VALUE, 4, 5, 4, 10}}},
-		{"SM-S928U", "5x telephoto", "", new int[][] {
+		{"SM-S928U", "5x telephoto", "", null, new int[][] {
 			{70,    1, 1, 2, 5},
 			{141,   1, 2, 2, 10},
 			{281,   2, 2, 4, 10},
@@ -146,7 +154,7 @@ public class SmoothMapper
 	 * levels from ISO 100 up, and G reaches the scored grid's top (6:8).
 	 */
 	private static final Object[][] LEVELS_BY_ISO_8BIT = {
-		{"ILCE-7M4", "", "FE 24-105mm F4 G OSS", new int[][] {
+		{"ILCE-7M4", "", "FE 24-105mm F4 G OSS", null, new int[][] {
 			{141,   1, 0, 2, 0},
 			{283,   1, 1, 2, 0},
 			{566,   1, 1, 2, 2},
@@ -154,7 +162,7 @@ public class SmoothMapper
 			{2263,  2, 2, 3, 9},
 			{4525,  2, 3, 4, 10},
 			{Integer.MAX_VALUE, 3, 4, 10, 10}}},
-		{"ILCE-7M4", "", "150-600mm F5-6.3 DG DN OS | Sports 021", new int[][] {
+		{"ILCE-7M4", "", "150-600mm F5-6.3 DG DN OS | Sports 021", null, new int[][] {
 			{141,   2, 0, 3, 0},
 			{283,   2, 0, 3, 3},
 			{566,   3, 0, 3, 5},
@@ -162,7 +170,7 @@ public class SmoothMapper
 			{2263,  4, 3, 4, 10},
 			{4525,  4, 4, 10, 10},
 			{Integer.MAX_VALUE, 4, 7, 10, 10}}},
-		{"ILCE-7M4", "", "", new int[][] {
+		{"ILCE-7M4", "", "", null, new int[][] {
 			{141,   1, 0, 2, 0},
 			{283,   2, 0, 3, 0},
 			{566,   2, 0, 3, 3},
@@ -170,7 +178,7 @@ public class SmoothMapper
 			{2263,  3, 1, 3, 9},
 			{4525,  3, 3, 5, 10},
 			{Integer.MAX_VALUE, 3, 5, 10, 10}}},
-		{"SM-S928U", "main camera", "", new int[][] {
+		{"SM-S928U", "main camera", "", null, new int[][] {
 			{70,    3, 0, 5, 10},
 			{141,   4, 0, 10, 10},
 			{281,   4, 1, 10, 10},
@@ -178,7 +186,7 @@ public class SmoothMapper
 			{1125,  4, 8, 10, 10},
 			{2251,  6, 8, 10, 10},
 			{Integer.MAX_VALUE, 6, 8, 10, 10}}},
-		{"SM-S928U", "5x telephoto", "", new int[][] {
+		{"SM-S928U", "5x telephoto", "", null, new int[][] {
 			{70,    1, 2, 3, 10},
 			{141,   2, 3, 10, 10},
 			{281,   3, 6, 10, 10},
@@ -219,11 +227,9 @@ public class SmoothMapper
 	}
 
 	/**
-	 * The levels for an image from a camera, sensor and lens at an ISO: a
-	 * deep image's (depth over 8: LEVELS_BY_ISO), or an 8-bit sRGB one's
-	 * (LEVELS_BY_ISO_8BIT). The rows measured with that lens if there are
-	 * any, else the camera and sensor's for any lens; null if there are none
-	 * for that camera and sensor at that depth.
+	 * The levels for an image from a camera, sensor and lens at an ISO, the
+	 * shot's exposure time, f-number and focal length unknown: see
+	 * {@link #levelsForShot}.
 	 *
 	 * @param model  the camera model (a PNG's "Source" entry, such as ILCE-7M4)
 	 * @param sensor a phone's camera unit (Exif.sensorOf), "" or null for none
@@ -234,19 +240,45 @@ public class SmoothMapper
 	 */
 	static int[][] levelsFor(String model, String sensor, String lens, int iso, int depth)
 	{
-		if(iso <= 0) return null;
-		Object[] camera = cameraFor(model, sensor, lens, depth);
-		if(camera == null) return null;
-		for(int[] row : (int[][]) camera[3])
-			if(iso <= row[0])
-				return new int[][] {{row[1], row[3], row[3]}, {row[2], row[4], row[4]}};
-		return null;
+		return rowFor(cameraFor(model, sensor, lens, 0, 0, 0, depth), iso);
 	}
 
 	/**
-	 * What levelsFor's levels were measured for: the camera model, then ", "
-	 * and the sensor if it's a phone's camera unit, then ", " and the lens
-	 * if they're that lens's own; "" if there are none.
+	 * The levels for a shot, from a PNG's text entries ("Source", "Sensor",
+	 * "Lens", "ISO", "Exposure time", "F-number", "Focal length"): a deep
+	 * image's (depth over 8: LEVELS_BY_ISO), or an 8-bit sRGB one's
+	 * (LEVELS_BY_ISO_8BIT). The table's narrowest entry for the camera and
+	 * sensor that takes the shot: one for its lens before one for any lens,
+	 * then the one with the most limits on the exposure time, f-number and
+	 * focal length (each holding the shot's), then the first; null if none.
+	 *
+	 * @param text  the PNG's text entries
+	 * @param depth the image's bits per value (8 for an 8-bit sRGB PNG)
+	 * @return {bilateral levels, anisotropic levels}, each for G, G - R and G - B; or null
+	 */
+	static int[][] levelsForShot(Map<String, String> text, int depth)
+	{
+		return rowFor(cameraForShot(text, depth), Exif.isoOf(text));
+	}
+
+	/**
+	 * What levelsForShot's levels were measured for: the camera model, then
+	 * ", " and the sensor if it's a phone's camera unit, ", " and the lens if
+	 * they're that lens's own, and the shots they're for if they're limited
+	 * (such as "up to 1 s, f/4-5.6, 24-50 mm"); "" if there are none.
+	 *
+	 * @param text  the PNG's text entries
+	 * @param depth the image's bits per value
+	 * @return such as "ILCE-7M4, FE 24-105mm F4 G OSS", "SM-S928U, main camera", or "ILCE-7M4"
+	 */
+	static String levelsSourceFor(Map<String, String> text, int depth)
+	{
+		return sourceOf(cameraForShot(text, depth));
+	}
+
+	/**
+	 * What the levels for a camera, sensor and lens were measured for (the
+	 * shot otherwise unknown): see {@link #levelsSourceFor}.
 	 *
 	 * @param model  the camera model (a PNG's "Source" entry)
 	 * @param sensor a phone's camera unit, "" or null for none
@@ -256,24 +288,81 @@ public class SmoothMapper
 	 */
 	static String levelsSource(String model, String sensor, String lens, int depth)
 	{
-		Object[] camera = cameraFor(model, sensor, lens, depth);
+		return sourceOf(cameraFor(model, sensor, lens, 0, 0, 0, depth));
+	}
+
+	/** A table entry's row for an ISO, as levels; null if no entry. */
+	private static int[][] rowFor(Object[] camera, int iso)
+	{
+		if(camera == null || iso <= 0) return null;
+		for(int[] row : (int[][]) camera[4])
+			if(iso <= row[0])
+				return new int[][] {{row[1], row[3], row[3]}, {row[2], row[4], row[4]}};
+		return null;
+	}
+
+	/** The table's entry for a PNG's text entries' shot (cameraFor). */
+	private static Object[] cameraForShot(Map<String, String> text, int depth)
+	{
+		return cameraFor(text.get("Source"), Exif.sensorOf(text), Exif.lensOf(text), Exif.exposureOf(text),
+		                 Exif.fNumberOf(text), Exif.focalLengthOf(text), depth);
+	}
+
+	/** A table entry's description (levelsSourceFor's); "" if no entry. */
+	private static String sourceOf(Object[] camera)
+	{
 		if(camera == null) return "";
-		String measured        = (String) camera[0];
-		String measured_sensor = (String) camera[1];
-		String measured_lens   = (String) camera[2];
+		String   measured        = (String) camera[0];
+		String   measured_sensor = (String) camera[1];
+		String   measured_lens   = (String) camera[2];
+		double[] shots           = (double[]) camera[3];
 		if(measured_sensor.length() > 0)
 			measured = measured + ", " + measured_sensor;
 		if(measured_lens.length() > 0)
 			measured = measured + ", " + measured_lens;
+		if(shots != null)
+		{
+			String[] units  = {" s", "", " mm"};
+			String[] before = {"", "f/", ""};
+			for(int k = 0; k < 3; k++)
+			{
+				String limit = limitText(shots[2 * k], shots[2 * k + 1], before[k], units[k]);
+				if(limit.length() > 0)
+					measured = measured + ", " + limit;
+			}
+		}
 		return measured;
 	}
 
+	/** A range as text ("f/4-5.6", "up to 1 s", "from 50 mm"); "" if it has no limit. */
+	private static String limitText(double lo, double hi, String before, String unit)
+	{
+		boolean low_limit  = lo > 0;
+		boolean high_limit = hi < ANY;
+		if(low_limit && high_limit)
+			return before + Exif.decimal(lo) + "-" + Exif.decimal(hi) + unit;
+		if(high_limit)
+			return "up to " + before + Exif.decimal(hi) + unit;
+		if(low_limit)
+			return "from " + before + Exif.decimal(lo) + unit;
+		return "";
+	}
+
+	/** Whether an entry's range holds a shot's value (0: unknown, held only by no limit). */
+	private static boolean holds(double lo, double hi, double value)
+	{
+		boolean limited = lo > 0 || hi < ANY;
+		if(!limited) return true;
+		return value > 0 && value >= lo && value <= hi;
+	}
+
 	/**
-	 * The table's entry for a camera, sensor and lens at a depth: the lens's
-	 * own if there is one, else the camera and sensor's for any lens, else
-	 * null.
+	 * The table's narrowest entry for a camera, sensor and lens at a depth
+	 * that holds the shot (exposure time, f-number and focal length, each 0
+	 * if unknown): a lens's own before one for any lens, then the most
+	 * limits, then the first; null if none.
 	 */
-	private static Object[] cameraFor(String model, String sensor, String lens, int depth)
+	private static Object[] cameraFor(String model, String sensor, String lens, double exposure, double fNumber, double focal, int depth)
 	{
 		if(model == null) return null;
 		String name        = model.trim();
@@ -283,25 +372,41 @@ public class SmoothMapper
 			sensor_name = sensor.trim();
 		if(lens != null)
 			lens_name = lens.trim();
+		double[]   shot  = {exposure, fNumber, focal};
 		Object[][] table = LEVELS_BY_ISO_8BIT;
 		if(depth > 8)
 			table = LEVELS_BY_ISO;
-		Object[] any_lens = null;
+		Object[] best       = null;
+		int      best_score = -1;
 		for(Object[] camera : table)
 		{
-			String  camera_lens  = (String) camera[2];
-			boolean same_camera  = camera[0].equals(name);
-			boolean same_sensor  = camera[1].equals(sensor_name);
+			String   camera_lens = (String) camera[2];
+			double[] shots       = (double[]) camera[3];
+			boolean  same_camera = camera[0].equals(name);
+			boolean  same_sensor = camera[1].equals(sensor_name);
+			boolean  lens_own    = camera_lens.length() > 0;
 			if(!same_camera || !same_sensor) continue;
-			if(camera_lens.length() == 0)
+			if(lens_own && !camera_lens.equals(lens_name)) continue;
+			int     score      = 0;
+			boolean holds_shot = true;
+			if(lens_own)
+				score = 100;
+			if(shots != null)
+				for(int k = 0; k < 3; k++)
+				{
+					double lo = shots[2 * k], hi = shots[2 * k + 1];
+					if(!holds(lo, hi, shot[k]))
+						holds_shot = false;
+					if(lo > 0 || hi < ANY)
+						score++;
+				}
+			if(holds_shot && score > best_score)
 			{
-				if(any_lens == null)
-					any_lens = camera;
+				best       = camera;
+				best_score = score;
 			}
-			else if(lens_name.length() > 0 && camera_lens.equals(lens_name))
-				return camera;
 		}
-		return any_lens;
+		return best;
 	}
 
 	/** The bilateral filter's window radius (5 x 5). */
