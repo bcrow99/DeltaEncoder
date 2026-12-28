@@ -111,38 +111,43 @@ no Delta or Entropy menu, and a format of their own (Generic 2, 'G' 2).
 DeltaEncoder3's generic_writer2.py and generic_reader2.py and NativeEncoder's
 NativeWriter2 and NativeReader2 (each band coded and decoded in C) write and
 read the same files, byte for byte.
-Its **Quantization** menu has Pixel Resolution, Pixel Error, Color
-Resolution, a **Chroma** submenu (Chroma Resolution, Chroma Color Resolution,
-Chroma Error), Smoothing and Error Correction. The new ones:
+An 8-bit image is always coded as Y, Co and Cg (YCoCg-R, exact: red, green
+and blue become brightness, luma, and two colour differences). Its
+**Quantization** menu has Pixel Resolution, Luma Error, a **Chroma** submenu
+(Chroma Resolution, Chroma Error), Smoothing and Error Correction. The new
+ones:
 
-- **Chroma Resolution** (0 to 10, 8-bit images): red, green and blue become
-  Y, Co and Cg (YCoCg-R, exact), and Co and Cg are made smaller than Y by the
-  same scale as the Pixel Resolution (10: half each way, as JPEG's 4:2:0).
-- **Chroma Color Resolution**: bits dropped from Co and Cg.
-- **Pixel Error** (0 to 16): each value the coder is given (after the
-  Smoothing and the Pixel and Color Resolutions) comes back within Pixel
-  Error of it, in that value's levels (JPEG-LS's near-lossless, its NEAR).
-  The error is quantized in the coding's loop, so the fit and the contexts
-  work from the values the reader will rebuild. With a Chroma Resolution it's
-  Y's; without one it codes G, then B-G and R-G from G as rebuilt, so each of
-  red, green and blue is within Pixel Error.
-- **Chroma Error** (0 to 40): Pixel Error for Co and Cg.
+- **Luma Error** (0 to 16): each Y value the coder is given (after the
+  Smoothing and the Pixel Resolution) comes back within Luma Error of it
+  (JPEG-LS's near-lossless, its NEAR). The error is quantized in the coding's
+  loop, so the fit and the contexts work from the values the reader will
+  rebuild.
+- **Chroma Resolution** (0 to 10): Co and Cg made smaller than Y by the same
+  scale as the Pixel Resolution (10: half each way, as JPEG's 4:2:0; 0: the
+  same size as Y).
+- **Chroma Error** (0 to 40): the same for Co and Cg, in their units (0 to
+  510).
 
-Chroma Color Resolution and Chroma Error are greyed out while the Chroma
-Resolution is 0 (and for deep images), keeping their values for when it comes
-back. A slider codes when it's let go (arrow keys at each step), so dragging
+A deep image (16-bit, below) is coded as G, then B-G and R-G from G as
+rebuilt, and has **Pixel Error** in place of Luma Error, keeping each of red,
+green and blue within it; it has no Chroma. There's no Color Resolution
+(dropping low bits): at the same quality it did worse than the errors (see
+LS_Writer2's figures below). Format version 3 codes every 8-bit image as Y,
+Co and Cg (at Chroma Resolution 0, losslessly, from 1% smaller to 3% larger
+than version 2's G, B-G and R-G); GenericReader2 still reads versions 1 and
+2, Color Resolutions and all. A slider codes when it's let go (arrow keys at each step), so dragging
 stays smooth on big images, and the window's title shows the file's size and
 compression rate after each change. **View > Decoded / Original / Error**
 choose what's shown, and Ctrl+T switches between the decoded image and the
 original, to compare them in place. The error is each colour's, drawn around
 mid grey (brighter where the decoded value is too high, darker where too low),
 scaled so the largest 1% of errors reach full brightness; the title gives the
-scale. It starts at Chroma 10, Pixel Error 2, Chroma Error 8; with everything at 0 it's
+scale. It starts at Chroma 10, Luma Error 2, Chroma Error 8; with everything at 0 it's
 lossless. Apply does the coding (the preview is the image GenericReader2 will
 decode, and Apply prints the file's size), and Save writes it; Decode Check
 decodes it back. Co and Cg's fits use Y as rebuilt, made their size, and the
-fits' windows grow with the errors (Y's radius 10 up to Pixel Error 2, then
-3 Pixel Error + 2; Co and Cg's 28 + Chroma Error). Bands and deep images work as in GenericWriter (a
+fits' windows grow with the errors (Y's radius 10 up to Luma Error 2, then
+3 Luma Error + 2; Co and Cg's 28 + Chroma Error). Bands and deep images work as in GenericWriter (a
 deep image gets Pixel Error, not Chroma). A deep image's Pixel Error is in its
 own values' levels: the slider goes to 16 8-bit levels' worth (16 << (depth -
 8)) and starts at 2's worth, and its contexts are shifted as GenericWriter's
@@ -174,7 +179,7 @@ other coder, so their files don't change): about 1% smaller.
 On the backyard2 crops (24 frames, 2048 x 2048, ISO 50 to 3200) the files are
 7-19% smaller than LS_Writer2's at the same settings, and the same quality.
 Against JPEG at the same SSIM (JPEG 4:2:0, qualities 10 to 90): 1.07 times
-JPEG's size at Chroma 10, Pixel Error 2, Chroma Error 8 (rate 0.076, SSIM
+JPEG's size at Chroma 10, Luma Error 2, Chroma Error 8 (rate 0.076, SSIM
 0.982), 1.16 at Pixel Error 3 and Chroma Error 12, 1.16 at 4 and 16, and 1.32
 at 6 and 24. At ISO 3200 with Pixel Error 4 the files are smaller than JPEG's
 (0.91).

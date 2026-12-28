@@ -2,14 +2,15 @@ import java.awt.image.*;
 import java.io.*;
 import javax.swing.*;
 
-// GenericReader2 version 1.1 (reads the Generic 2 format, versions 1 and 2)
+// GenericReader2 version 1.2 (reads the Generic 2 format, versions 1 to 3)
 //
 // Reads GenericWriter2's files: the parts' bands are read, then each part's
 // bands decoded at the same time (GenericWriter2.decodePart: the least-squares
 // fit from the rows above and the context aware coding, each value rebuilt
-// from its prediction and its error's multiple of 2 Near + 1). Without a
-// Chroma Resolution the part is G, B-G and R-G, and the colours come from G
-// (GenericWriter2.colours); with one, Y, then Co and Cg (their fits use Y,
+// from its prediction and its error's multiple of 2 Near + 1). A deep image
+// (and in versions 1 and 2, an 8-bit one without a Chroma Resolution) is one
+// part, G, B-G and R-G, and the colours come from G (GenericWriter2.colours);
+// an 8-bit image is Y, then Co and Cg (their fits use Y,
 // made their size), each made full size and its bits shifted back, and
 // YCoCg-R undone. The image is made full size again (ResizeMapper.resize2,
 // centred) and its bits shifted back. See GenericWriter2.writeFile for the
@@ -47,7 +48,14 @@ public class GenericReader2
 	 */
 	int[] radius = new int[2];
 	/**
-	 * The file's version: 2, Pixel Error and Chroma Error are unsigned shorts,
+	 * Whether the image is coded as Y, then Co and Cg (YCoCg-R): in version 3
+	 * every 8-bit image, in older ones only with a Chroma Resolution above
+	 * 0; else as G, B-G and R-G.
+	 */
+	boolean ycocg;
+	/**
+	 * The file's version: 3, an 8-bit image always coded as Y, Co and Cg; 2
+	 * and up, Pixel Error and Chroma Error are unsigned shorts,
 	 * and B - G and R - G are coded less each band's smallest (an offset ahead
 	 * of each); 1, bytes, and B - G and R - G coded plus the largest value.
 	 */
@@ -121,8 +129,13 @@ public class GenericReader2
 			if(deep != null)
 				bits = ", " + deep.depth + " bits";
 			System.out.println("Image:        " + xdim + " x " + ydim + bits);
-			if(chroma > 0)
-				System.out.println("Chroma:       Resolution " + chroma + ", " + chroma_shift + " bits dropped; Pixel Error " + near + ", Chroma Error " + chroma_near);
+			if(ycocg)
+			{
+				String dropped = "";
+				if(chroma_shift > 0)
+					dropped = ", " + chroma_shift + " bits dropped";
+				System.out.println("Chroma:       Resolution " + chroma + dropped + "; Luma Error " + near + ", Chroma Error " + chroma_near);
+			}
 			else
 				System.out.println("Pixel Error:  " + near);
 			if(bands > 1)
@@ -228,8 +241,12 @@ public class GenericReader2
 			near        = in.readByte();
 			chroma_near = in.readByte();
 		}
+		if(version >= 3)
+			ycocg = deep == null;
+		else
+			ycocg = chroma > 0;
 		int parts = 1;
-		if(chroma > 0)
+		if(ycocg)
 			parts = 2;
 		for(int i = 0; i < parts; i++)
 			radius[i] = in.readUnsignedByte();
@@ -304,7 +321,7 @@ public class GenericReader2
 		int      w     = size[0];
 		int      h     = size[1];
 		byte[][] first = java.util.Arrays.copyOfRange(band, 0, bands);
-		if(chroma > 0)
+		if(ycocg)
 		{
 			// Y first: Co and Cg's fits use it, made their size.
 			byte[][] second        = java.util.Arrays.copyOfRange(band, bands, 2 * bands);

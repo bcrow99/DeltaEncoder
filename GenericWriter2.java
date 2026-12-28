@@ -18,20 +18,24 @@ import javax.swing.*;
 //
 // Quantization:
 //   Pixel Resolution: the image made smaller (ResizeMapper.resize2, centred).
-//   Color Resolution: bits dropped from each value.
-//   Chroma Resolution (8-bit images): red, green and blue become Y, Co and Cg
-//        (YCoCg-R, exact), and Co and Cg are made smaller than Y by the same
-//        scale as the Pixel Resolution (10: half each way, as JPEG's 4:2:0).
-//   Chroma Color Resolution: bits dropped from Co and Cg.
-//   Pixel Error: each value the coder is given (after the Smoothing and the
-//        Pixel and Color Resolutions) comes back within Pixel Error of it, in
-//        that value's levels (JPEG-LS's near-lossless, its NEAR: in the code,
-//        near). The error is quantized in the coding's loop, rounded to a
-//        multiple of 2 Pixel Error + 1, and the value rebuilt at once, so the
-//        fit and the contexts use what the reader will have. With a Chroma
-//        Resolution it's Y's; without one, G is coded, then B-G and R-G from G
-//        as rebuilt, so each of red, green and blue is within Pixel Error.
-//   Chroma Error: Pixel Error for Co and Cg (in the code, chroma_near).
+//   An 8-bit image is coded as Y, Co and Cg (YCoCg-R, exact: red, green and
+//   blue become brightness, luma, and two colour differences):
+//   Chroma Resolution: Co and Cg made smaller than Y by the same scale as
+//        the Pixel Resolution (10: half each way, as JPEG's 4:2:0; 0: the
+//        same size as Y).
+//   Luma Error: each Y value the coder is given (after the Smoothing and the
+//        Pixel Resolution) comes back within Luma Error of it (JPEG-LS's
+//        near-lossless, its NEAR: in the code, near). The error is quantized
+//        in the coding's loop, rounded to a multiple of 2 Luma Error + 1, and
+//        the value rebuilt at once, so the fit and the contexts use what the
+//        reader will have.
+//   Chroma Error: the same for Co and Cg (in the code, chroma_near), in
+//        their units (0 to 510).
+//   A deep image (below) is coded as G, then B-G and R-G from G as rebuilt,
+//   and its Pixel Error (near) keeps each of red, green and blue within it.
+//   (Dropping low bits, the Color Resolutions of the older windows, did
+//   worse than the errors at the same quality, so the window doesn't offer
+//   it; the file still has room for them, and the reader still undoes them.)
 //   Smoothing: as GenericWriter's (SmoothMapper: G, G-R and G-B, each with
 //        its own Bilateral and Anisotropic levels), before the rest.
 //   Error Correction: the preview blended back toward the original (preview
@@ -72,13 +76,16 @@ public class GenericWriter2
 	 */
 	static final char FORMAT_ID      = 'G';
 	/**
-	 * The Generic 2 format's version: 2, Pixel Error and Chroma Error are
+	 * The Generic 2 format's version: 3, an 8-bit image is always coded as
+	 * Y, Co and Cg (a Chroma Resolution of 0: Co and Cg the size of Y); 2
+	 * (still read), only with a Chroma Resolution above 0, else as G, B-G and
+	 * R-G; 2 and up, Pixel Error and Chroma Error are
 	 * unsigned shorts (a deep image's go to 1024 and more), and B - G and R -
 	 * G are coded less each band's smallest (codeBand); 1 (still read),
 	 * bytes, and B - G and R - G coded plus the largest value. A deep image's file with prefix version 2 (DeepImage) is coded
 	 * with its contexts shifted (DeepImage.contextShift).
 	 */
-	static final int  FORMAT_VERSION = 2;
+	static final int  FORMAT_VERSION = 3;
 	/**
 	 * The least-squares window radius with no Near (lumaRadius makes it
 	 * bigger with Near).
@@ -185,9 +192,11 @@ public class GenericWriter2
 	 */
 	int pixel_quant = 0;
 	/**
-	 * The Color Resolution (bits dropped from each value).
+	 * The Color Resolution (bits dropped from each value): always 0 (the
+	 * window doesn't offer it: Luma Error does better), but kept in the
+	 * coding and the file.
 	 */
-	int pixel_shift = 0;
+	final int pixel_shift = 0;
 	/**
 	 * The Error Correction (preview only).
 	 */
@@ -203,19 +212,21 @@ public class GenericWriter2
 	 */
 	int[] smooth_anisotropic = new int[3];
 	/**
-	 * The Chroma Resolution (8-bit images): 0, red, green and blue coded as
-	 * they are (G, B-G, R-G); 1 to 10, as Y, Co and Cg (YCoCg-R), Co and Cg
-	 * made smaller than Y by the same scale as the Pixel Resolution. It starts
-	 * at 10, with Near 2 and Chroma Near 8: on the backyard2 crops the
+	 * The Chroma Resolution (8-bit images, coded as Y, Co and Cg: YCoCg-R):
+	 * Co and Cg made smaller than Y by the same scale as the Pixel
+	 * Resolution, 0 (the same size) to 10 (half each way). It starts at 10,
+	 * with Luma Error 2 and Chroma Error 8: on the backyard2 crops the
 	 * setting closest to JPEG's size at the same quality.
 	 */
 	int chroma       = 10;
 	/**
-	 * The Chroma Color Resolution: bits dropped from Co and Cg.
+	 * The Chroma Color Resolution (bits dropped from Co and Cg): always 0,
+	 * as pixel_shift.
 	 */
-	int chroma_shift = 0;
+	final int chroma_shift = 0;
 	/**
-	 * Near: the largest error kept, coding Y (or G, B-G and R-G); 0 is lossless.
+	 * Near: the largest error kept, coding Y (Luma Error; a deep image's G,
+	 * B-G and R-G, Pixel Error); 0 is lossless.
 	 */
 	int near         = 2;
 	/**
@@ -240,16 +251,11 @@ public class GenericWriter2
 	/**
 	 * The Quantization sliders (Reset moves them).
 	 */
-	JSlider pquant_slider, pshift_slider, corr_slider;
+	JSlider pquant_slider, corr_slider;
 	/**
 	 * The Chroma and Near sliders (Reset moves them).
 	 */
-	JSlider chroma_slider, cshift_slider, near_slider, cnear_slider;
-	/**
-	 * The Chroma Color Resolution's and Chroma Error's menu items: only
-	 * enabled with a Chroma Resolution (updateChromaControls).
-	 */
-	JMenuItem cshift_item, cnear_item;
+	JSlider chroma_slider, near_slider, cnear_slider;
 	/**
 	 * The Smoothing sliders, G's bilateral and anisotropic, then G-R's, then
 	 * G-B's (Reset moves them).
@@ -414,25 +420,20 @@ public class GenericWriter2
 			// Everything to 0 (lossless), coded once at the end.
 			setting_sliders = true;
 			pixel_quant  = 0;
-			pixel_shift  = 0;
 			correction   = 0;
 			chroma       = 0;
-			chroma_shift = 0;
 			near         = 0;
 			chroma_near  = 0;
 			Arrays.fill(smooth_bilateral, 0);
 			Arrays.fill(smooth_anisotropic, 0);
 			pquant_slider.setValue(0);
-			pshift_slider.setValue(0);
 			corr_slider.setValue(0);
 			chroma_slider.setValue(0);
-			cshift_slider.setValue(0);
 			near_slider.setValue(0);
 			cnear_slider.setValue(0);
 			for(JSlider slider : smooth_slider)
 				slider.setValue(0);
 			setting_sliders = false;
-			updateChromaControls();
 			apply();
 		});
 		file_menu.add(reset_item);
@@ -443,11 +444,11 @@ public class GenericWriter2
 
 		JMenu quant_menu = new JMenu("Quantization");
 		JSlider[] ss = new JSlider[1];
-		// Pixel Resolution and Pixel Error (near: each value the coder is given
-		// comes back within it, the error quantized in the coding's loop), then
-		// the Color Resolution. Apply codes the image, so the preview is the
-		// image as decoded; a slider being dragged codes when it's let go
-		// (settled), arrow keys at each step.
+		// Pixel Resolution and Luma Error (near: each Y value the coder is given
+		// comes back within it, the error quantized in the coding's loop; a
+		// deep image's Pixel Error, for each of its colours). Apply codes the
+		// image, so the preview is the image as decoded; a slider being dragged
+		// codes when it's let go (settled), arrow keys at each step.
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Resolution", 0, 10, pixel_quant, v -> { pixel_quant = v; if(settled(pquant_slider)) apply(); }, ss)); pquant_slider = ss[0];
 		// (A deep image's Pixel Error is in its own values' levels: the slider
 		// goes as far, in 8-bit levels, as an 8-bit image's, and starts at 2
@@ -458,32 +459,24 @@ public class GenericWriter2
 			near_top = MAX_NEAR << (depth - 8);
 			near     = 2 << (depth - 8);
 		}
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Pixel Error", 0, near_top, near, v -> { near = v; if(settled(near_slider)) apply(); }, ss));
+		String near_name = "Luma Error";
+		if(deep != null)
+			near_name = "Pixel Error";
+		quant_menu.add(ViewerSupport.makeSliderDialog(frame, near_name, 0, near_top, near, v -> { near = v; if(settled(near_slider)) apply(); }, ss));
 		near_slider = ss[0];
-		if(pixel_shift > depth - 1) pixel_shift = depth - 1;
-		quant_menu.add(ViewerSupport.makeSliderDialog(frame, "Color Resolution", 0, depth - 1, pixel_shift, v -> { pixel_shift = v; if(settled(pshift_slider)) apply(); }, ss)); pshift_slider = ss[0];
-		// Chroma (a submenu, 8-bit images): Y, Co and Cg, Co and Cg smaller
-		// (Chroma Resolution), with their own Color Resolution and their own
-		// Pixel Error (Chroma Error: chroma_near). The last two only do
-		// something with a Chroma Resolution: they're greyed out while it's 0
-		// (updateChromaControls).
+		// Chroma (a submenu, 8-bit images): Co and Cg made smaller (Chroma
+		// Resolution), and their own error (Chroma Error: chroma_near).
 		JMenu chroma_menu = new JMenu("Chroma");
-		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Chroma Resolution", 0, 10, chroma, v -> { chroma = v; updateChromaControls(); if(settled(chroma_slider)) apply(); }, ss));
+		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Chroma Resolution", 0, 10, chroma, v -> { chroma = v; if(settled(chroma_slider)) apply(); }, ss));
 		chroma_slider = ss[0];
-		cshift_item   = ViewerSupport.makeSliderDialog(frame, "Chroma Color Resolution", 0, 8, chroma_shift, v -> { chroma_shift = v; if(settled(cshift_slider)) apply(); }, ss);
-		cshift_slider = ss[0];
-		chroma_menu.add(cshift_item);
-		cnear_item    = ViewerSupport.makeSliderDialog(frame, "Chroma Error", 0, MAX_CHROMA_NEAR, chroma_near, v -> { chroma_near = v; if(settled(cnear_slider)) apply(); }, ss);
+		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Chroma Error", 0, MAX_CHROMA_NEAR, chroma_near, v -> { chroma_near = v; if(settled(cnear_slider)) apply(); }, ss));
 		cnear_slider  = ss[0];
-		chroma_menu.add(cnear_item);
 		if(deep != null)
 		{
 			chroma_menu.setEnabled(false);
-			chroma_slider.setEnabled(false);
 			chroma_menu.setToolTipText("For 8-bit images");
 		}
 		quant_menu.add(chroma_menu);
-		updateChromaControls();
 		// Smoothing (a submenu): the image smoothed before it's quantized
 		// (SmoothMapper): G, G-R and G-B, each opening its two sliders, the
 		// bilateral level and the anisotropic (0: not used).
@@ -631,33 +624,6 @@ public class GenericWriter2
 		if(deep == null)
 			return 0;
 		return deep.contextShift(pixel_shift);
-	}
-
-	// ---- Chroma controls ----------------------------------------------------
-
-	/**
-	 * Enables the Chroma Color Resolution and Chroma Error (their menu items,
-	 * and their sliders, in case their dialogs are open) only when they do
-	 * something: with a Chroma Resolution above 0, on an 8-bit image. Greyed
-	 * out, their tool tips say why; their values are kept for when the Chroma
-	 * Resolution comes back.
-	 */
-	void updateChromaControls()
-	{
-		boolean has_chroma = chroma > 0 && deep == null;
-		String  why        = null;
-		if(deep != null)
-			why = "For 8-bit images";
-		else if(!has_chroma)
-			why = "Set the Chroma Resolution above 0 first";
-		cshift_item.setEnabled(has_chroma);
-		cnear_item.setEnabled(has_chroma);
-		cshift_slider.setEnabled(has_chroma);
-		cnear_slider.setEnabled(has_chroma);
-		cshift_item.setToolTipText(why);
-		cnear_item.setToolTipText(why);
-		cshift_slider.setToolTipText(why);
-		cnear_slider.setToolTipText(why);
 	}
 
 	// ---- Bands --------------------------------------------------------------
@@ -866,10 +832,10 @@ public class GenericWriter2
 	/**
 	 * Apply's work (apply catches its exceptions): quantizes as LS_Writer2
 	 * does, codes the parts (codePart: the coding rebuilds the values as the
-	 * reader will), and shows them rebuilt. Without a Chroma Resolution the channels are
-	 * the usual ones, G, B-G and R-G; with one, Y at the Pixel Resolution,
-	 * and Co and Cg (YCoCg-R, each plus 255) smaller again by the Chroma
-	 * Resolution, with the Chroma Color Resolution.
+	 * reader will), and shows them rebuilt. An 8-bit image's channels are Y
+	 * at the Pixel Resolution, and Co and Cg (YCoCg-R, each plus 255) smaller
+	 * again by the Chroma Resolution (or not, at 0); a deep image's, G, B-G
+	 * and R-G.
 	 *
 	 * @throws IOException never in practice (fileSize writes nothing)
 	 */
@@ -882,7 +848,7 @@ public class GenericWriter2
 		int     h     = size[1];
 		int     n     = bandsUsed();
 		int[][] bgr;
-		if(chroma == 0 || deep != null)
+		if(deep != null)
 		{
 			// G, then B - G and R - G from G as rebuilt (source[1], then [0] and [2]).
 			int[][] q   = quantizedChannels(size, pixel_quant, pixel_shift);
@@ -1239,11 +1205,11 @@ public class GenericWriter2
 			raw = raw * 2;
 		Part first = parts[0];
 		System.out.println(String.format("Saved %s: %,d bytes", file.getName(), file.length()));
-		if(coded_chroma > 0)
+		if(parts.length == 2)
 		{
 			Part second = parts[1];
-			System.out.println(String.format("Coded Y %d x %d, Pixel Error %d; Co and Cg %d x %d, Chroma Error %d, %d bits dropped; LS deltas, context aware",
-			                                 first.xdim, first.ydim, near, second.xdim, second.ydim, chroma_near, chroma_shift));
+			System.out.println(String.format("Coded Y %d x %d, Luma Error %d; Co and Cg %d x %d, Chroma Error %d; LS deltas, context aware",
+			                                 first.xdim, first.ydim, near, second.xdim, second.ydim, chroma_near));
 		}
 		else
 			System.out.println(String.format("Coded %d x %d, Pixel Error %d; LS deltas, context aware", first.xdim, first.ydim, near));
@@ -1751,9 +1717,10 @@ public class GenericWriter2
 	 * Resolution, the Chroma Resolution and the Chroma Color Resolution
 	 * (bytes), Near and Chroma Near (unsigned shorts; bytes in version 1);
 	 * each part's fit radius
-	 * (a byte each: lumaRadius, then chromaRadius with a Chroma Resolution;
-	 * Co and Cg's fits use Y as rebuilt, made their size); the number of
-	 * bands n (a byte); per part (G, B-G and R-G; or Y, then Co and Cg) its n
+	 * (a byte each: lumaRadius, then for Y, Co and Cg chromaRadius; Co and
+	 * Cg's fits use Y as rebuilt, made their size); the number of
+	 * bands n (a byte); per part (Y, then Co and Cg: an 8-bit image's, and
+	 * in version 2 only with a Chroma Resolution above 0; or G, B-G and R-G) its n
 	 * band lengths (ints); then the parts' bands (codeBand's layout). The
 	 * parts' sizes: the Pixel Resolution's (getQuantizedSize), and Co and
 	 * Cg's that made smaller again by the Chroma Resolution. Each channel's
