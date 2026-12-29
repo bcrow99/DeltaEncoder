@@ -113,20 +113,23 @@ NativeWriter2 and NativeReader2 (each band coded and decoded in C) write and
 read the same files, byte for byte.
 An 8-bit image is always coded as Y, Co and Cg (YCoCg-R, exact: red, green
 and blue become brightness, luma, and two colour differences). Its
-**Quantization** menu has Pixel Resolution, Luma Error, a **Chroma** submenu
-(Chroma Resolution, Chroma Error), Smoothing and Error Correction. The new
-ones:
+**Quantization** menu has Pixel Resolution, Luma Error, a **Co/Cg (chroma)**
+submenu (Co/Cg Scale, Co/Cg Error), Smoothing and Error Correction. The new
+ones, each dialog saying what its value means:
 
 - **Luma Error** (0 to 16): each Y value the coder is given (after the
   Smoothing and the Pixel Resolution) comes back within Luma Error of it
   (JPEG-LS's near-lossless, its NEAR). The error is quantized in the coding's
   loop, so the fit and the contexts work from the values the reader will
   rebuild.
-- **Chroma Resolution** (0 to 10): Co and Cg made smaller than Y by the same
-  scale as the Pixel Resolution (10: half each way, as JPEG's 4:2:0; 0: the
-  same size as Y).
-- **Chroma Error** (0 to 40): the same for Co and Cg, in their units (0 to
-  510).
+- **Co/Cg Scale** (0 to 10; in the code and the file, the Chroma
+  Resolution): Co and Cg made smaller than Y by the same scale as the Pixel
+  Resolution (10: half each way, as JPEG's 4:2:0; 0: the same size as Y,
+  4:4:4). Its dialog shows the size, such as "50%: 1026 x 1026, of Y's
+  2048 x 2048 (4:2:0)".
+- **Co/Cg Error** (0 to 40; in the code, chroma_near): the same for Co and
+  Cg, in their units (0 to 510). An error of e in each moves R and B by up to
+  e and G by up to e / 2, on top of the Luma Error, as its dialog says.
 
 A deep image (16-bit, below) is coded as G, then B-G and R-G from G as
 rebuilt, and has **Pixel Error** in place of Luma Error, keeping each of red,
@@ -142,7 +145,7 @@ choose what's shown, and Ctrl+T switches between the decoded image and the
 original, to compare them in place. The error is each colour's, drawn around
 mid grey (brighter where the decoded value is too high, darker where too low),
 scaled so the largest 1% of errors reach full brightness; the title gives the
-scale. It starts at Chroma 10, Luma Error 2, Chroma Error 8; with everything at 0 it's
+scale. It starts at Co/Cg Scale 10, Luma Error 2, Co/Cg Error 8; with everything at 0 it's
 lossless. Apply does the coding (the preview is the image GenericReader2 will
 decode, and Apply prints the file's size), and Save writes it; Decode Check
 decodes it back. Co and Cg's fits use Y as rebuilt, made their size, and the

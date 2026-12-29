@@ -20,17 +20,21 @@ import javax.swing.*;
 //   Pixel Resolution: the image made smaller (ResizeMapper.resize2, centred).
 //   An 8-bit image is coded as Y, Co and Cg (YCoCg-R, exact: red, green and
 //   blue become brightness, luma, and two colour differences):
-//   Chroma Resolution: Co and Cg made smaller than Y by the same scale as
-//        the Pixel Resolution (10: half each way, as JPEG's 4:2:0; 0: the
-//        same size as Y).
 //   Luma Error: each Y value the coder is given (after the Smoothing and the
 //        Pixel Resolution) comes back within Luma Error of it (JPEG-LS's
 //        near-lossless, its NEAR: in the code, near). The error is quantized
 //        in the coding's loop, rounded to a multiple of 2 Luma Error + 1, and
 //        the value rebuilt at once, so the fit and the contexts use what the
 //        reader will have.
-//   Chroma Error: the same for Co and Cg (in the code, chroma_near), in
-//        their units (0 to 510).
+//   Co/Cg (chroma), a submenu:
+//     Co/Cg Scale (in the code and the file, the Chroma Resolution: chroma):
+//        Co and Cg made smaller than Y by the same scale as the Pixel
+//        Resolution (10: half each way, as JPEG's 4:2:0; 0: the same size as
+//        Y, 4:4:4).
+//     Co/Cg Error (the Chroma Error: chroma_near): the same as Luma Error,
+//        for Co and Cg, in their units (0 to 510); R and B move by up to it,
+//        G by up to half.
+//     Their dialogs say what their values mean.
 //   A deep image (below) is coded as G, then B-G and R-G from G as rebuilt,
 //   and its Pixel Error (near) keeps each of red, green and blue within it.
 //   (Dropping low bits, the Color Resolutions of the older windows, did
@@ -464,13 +468,18 @@ public class GenericWriter2
 			near_name = "Pixel Error";
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, near_name, 0, near_top, near, v -> { near = v; if(settled(near_slider)) apply(); }, ss));
 		near_slider = ss[0];
-		// Chroma (a submenu, 8-bit images): Co and Cg made smaller (Chroma
-		// Resolution), and their own error (Chroma Error: chroma_near).
-		JMenu chroma_menu = new JMenu("Chroma");
-		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Chroma Resolution", 0, 10, chroma, v -> { chroma = v; if(settled(chroma_slider)) apply(); }, ss));
+		// Co/Cg (a submenu, 8-bit images): YCoCg-R's colour differences, Co
+		// and Cg, made smaller than Y (Co/Cg Scale: the Chroma Resolution,
+		// chroma), and their own error (Co/Cg Error: chroma_near). Each
+		// dialog says what its value means.
+		JMenu chroma_menu = new JMenu("Co/Cg (chroma)");
+		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Co/Cg Scale", 0, 10, chroma, v -> { chroma = v; if(settled(chroma_slider)) apply(); }, ss,
+		                                               this::chromaScaleText));
 		chroma_slider = ss[0];
-		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Chroma Error", 0, MAX_CHROMA_NEAR, chroma_near, v -> { chroma_near = v; if(settled(cnear_slider)) apply(); }, ss));
+		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Co/Cg Error", 0, MAX_CHROMA_NEAR, chroma_near, v -> { chroma_near = v; if(settled(cnear_slider)) apply(); }, ss,
+		                                               GenericWriter2::chromaErrorText));
 		cnear_slider  = ss[0];
+		chroma_menu.setToolTipText("Y, Co, Cg: YCoCg-R; Co and Cg are the colour differences");
 		if(deep != null)
 		{
 			chroma_menu.setEnabled(false);
@@ -624,6 +633,46 @@ public class GenericWriter2
 		if(deep == null)
 			return 0;
 		return deep.contextShift(pixel_shift);
+	}
+
+	// ---- What the Co/Cg sliders mean -----------------------------------------
+
+	/**
+	 * What a Co/Cg Scale (Chroma Resolution) means, for its dialog: Co and
+	 * Cg's size against Y's (Y at the Pixel Resolution), as a percentage
+	 * and in pixels, and JPEG's name for it at 0 and 10.
+	 *
+	 * @param scale the Co/Cg Scale, 0 to 10
+	 * @return such as "50%: 1026 x 1026, of Y's 2048 x 2048 (4:2:0)"
+	 */
+	String chromaScaleText(int scale)
+	{
+		int[] y  = DeltaMapper.getQuantizedSize(image_xdim, image_ydim, pixel_quant);
+		int[] co = DeltaMapper.getQuantizedSize(y[0], y[1], scale);
+		long  percent = Math.round(100.0 * co[0] / y[0]);
+		String name = "";
+		if(scale == 0)
+			name = " (4:4:4)";
+		else if(scale == 10)
+			name = " (4:2:0)";
+		return String.format("%d%%: %d x %d, of Y's %d x %d%s", percent, co[0], co[1], y[0], y[1], name);
+	}
+
+	/**
+	 * What a Co/Cg Error (Chroma Error) means, for its dialog: the largest
+	 * error kept in Co and Cg, in their units, and what it does to the
+	 * colours. (Inverting YCoCg-R, an error of e in Co and in Cg moves R and
+	 * B by up to e, when the two add, and G by up to e / 2; on top of
+	 * that, Y's error moves all three.)
+	 *
+	 * @param error the Co/Cg Error
+	 * @return such as "Co and Cg each within 8 (of 0 to 510): R and B within 8, G within 4, plus the Luma Error"
+	 */
+	static String chromaErrorText(int error)
+	{
+		if(error == 0)
+			return "Co and Cg kept exactly (lossless)";
+		return String.format("Co and Cg each within %d (of 0 to 510): R and B within %d, G within %d, plus the Luma Error", error, error, error / 2);
 	}
 
 	// ---- Bands --------------------------------------------------------------
@@ -1208,7 +1257,7 @@ public class GenericWriter2
 		if(parts.length == 2)
 		{
 			Part second = parts[1];
-			System.out.println(String.format("Coded Y %d x %d, Luma Error %d; Co and Cg %d x %d, Chroma Error %d; LS deltas, context aware",
+			System.out.println(String.format("Coded Y %d x %d, Luma Error %d; Co and Cg %d x %d, Co/Cg Error %d; LS deltas, context aware",
 			                                 first.xdim, first.ydim, near, second.xdim, second.ydim, chroma_near));
 		}
 		else

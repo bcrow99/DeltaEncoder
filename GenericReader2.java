@@ -134,7 +134,7 @@ public class GenericReader2
 				String dropped = "";
 				if(chroma_shift > 0)
 					dropped = ", " + chroma_shift + " bits dropped";
-				System.out.println("Chroma:       Resolution " + chroma + dropped + "; Luma Error " + near + ", Chroma Error " + chroma_near);
+				System.out.println("Co/Cg:        Scale " + chroma + dropped + "; Luma Error " + near + ", Co/Cg Error " + chroma_near);
 			}
 			else
 				System.out.println("Pixel Error:  " + near);

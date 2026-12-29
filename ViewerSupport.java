@@ -398,19 +398,52 @@ public class ViewerSupport
 	public static JMenuItem makeSliderDialog(JFrame parent, String title, int lo, int hi, int init,
 	                                         java.util.function.IntConsumer onChange, JSlider[] ref)
 	{
+		return makeSliderDialog(parent, title, lo, hi, init, onChange, ref, null);
+	}
+
+	/**
+	 * makeSliderDialog's dialog with a line under the slider saying what its
+	 * value means (meaning's text for the value, such as "50%: 1024 x 1024"),
+	 * redone as the slider moves and each time the dialog opens.
+	 *
+	 * @param parent   the window the dialog belongs to
+	 * @param title    the menu item's and the dialog's title
+	 * @param lo       the slider's lowest value
+	 * @param hi       its highest
+	 * @param init     its value to start with
+	 * @param onChange gets its every new value
+	 * @param ref      if given, gets the slider (ref[0])
+	 * @param meaning  the text for a value, or null for no line
+	 * @return the menu item that opens the dialog
+	 */
+	public static JMenuItem makeSliderDialog(JFrame parent, String title, int lo, int hi, int init,
+	                                         java.util.function.IntConsumer onChange, JSlider[] ref,
+	                                         java.util.function.IntFunction<String> meaning)
+	{
 		JMenuItem  item   = new JMenuItem(title);
 		JDialog    dialog = new JDialog(parent, title);
 		JSlider    slider = new JSlider(lo, hi, init);
 		JTextField field  = new JTextField(3);
+		JLabel     says   = new JLabel(" ");
 		if(ref != null) ref[0] = slider;
 		field.setText(" " + init + " ");
-		slider.addChangeListener(e -> { int v = slider.getValue(); field.setText(" " + v + " "); onChange.accept(v); });
+		says.setBorder(BorderFactory.createEmptyBorder(2, 8, 6, 8));
+		Runnable explain = () ->
+		{
+			if(meaning == null) return;
+			says.setText(meaning.apply(slider.getValue()));
+			if(dialog.isVisible()) dialog.pack();
+		};
+		slider.addChangeListener(e -> { int v = slider.getValue(); field.setText(" " + v + " "); onChange.accept(v); explain.run(); });
 		JPanel panel = new JPanel(new BorderLayout());
 		panel.add(slider, BorderLayout.CENTER);
 		panel.add(field, BorderLayout.EAST);
+		if(meaning != null)
+			panel.add(says, BorderLayout.SOUTH);
 		dialog.add(panel);
 		item.addActionListener(e ->
 		{
+			explain.run();
 			Point p = parent.getLocation();
 			dialog.setLocation(p.x, p.y - 60);
 			dialog.pack();
