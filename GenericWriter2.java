@@ -27,7 +27,7 @@ import javax.swing.*;
 //        the value rebuilt at once, so the fit and the contexts use what the
 //        reader will have.
 //   Co/Cg (chroma), a submenu:
-//     Co/Cg Scale (in the code and the file, the Chroma Resolution: chroma):
+//     Co/Cg Resolution (in the code and the file, the Chroma Resolution: chroma):
 //        Co and Cg made smaller than Y by the same scale as the Pixel
 //        Resolution (10: half each way, as JPEG's 4:2:0; 0: the same size as
 //        Y, 4:4:4).
@@ -469,11 +469,11 @@ public class GenericWriter2
 		quant_menu.add(ViewerSupport.makeSliderDialog(frame, near_name, 0, near_top, near, v -> { near = v; if(settled(near_slider)) apply(); }, ss));
 		near_slider = ss[0];
 		// Co/Cg (a submenu, 8-bit images): YCoCg-R's colour differences, Co
-		// and Cg, made smaller than Y (Co/Cg Scale: the Chroma Resolution,
+		// and Cg, made smaller than Y (Co/Cg Resolution: the Chroma Resolution,
 		// chroma), and their own error (Co/Cg Error: chroma_near). Each
 		// dialog says what its value means.
 		JMenu chroma_menu = new JMenu("Co/Cg (chroma)");
-		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Co/Cg Scale", 0, 10, chroma, v -> { chroma = v; if(settled(chroma_slider)) apply(); }, ss,
+		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Co/Cg Resolution", 0, 10, chroma, v -> { chroma = v; if(settled(chroma_slider)) apply(); }, ss,
 		                                               this::chromaScaleText));
 		chroma_slider = ss[0];
 		chroma_menu.add(ViewerSupport.makeSliderDialog(frame, "Co/Cg Error", 0, MAX_CHROMA_NEAR, chroma_near, v -> { chroma_near = v; if(settled(cnear_slider)) apply(); }, ss,
@@ -638,11 +638,11 @@ public class GenericWriter2
 	// ---- What the Co/Cg sliders mean -----------------------------------------
 
 	/**
-	 * What a Co/Cg Scale (Chroma Resolution) means, for its dialog: Co and
+	 * What a Co/Cg Resolution (Chroma Resolution) means, for its dialog: Co and
 	 * Cg's size against Y's (Y at the Pixel Resolution), as a percentage
 	 * and in pixels, and JPEG's name for it at 0 and 10.
 	 *
-	 * @param scale the Co/Cg Scale, 0 to 10
+	 * @param scale the Co/Cg Resolution, 0 to 10
 	 * @return such as "50%: 1026 x 1026, of Y's 2048 x 2048 (4:2:0)"
 	 */
 	String chromaScaleText(int scale)
